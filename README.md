@@ -9,7 +9,8 @@ A visual multi-agent manager: your AI agents live as villagers in a 3D medieval 
 | Agent | Role | Backend |
 |---|---|---|
 | **The Mayor** | Orchestrator — delegates to the others, checks the town for you | Ollama |
-| **The Builder** | Coder — builds reusable MCP tools for other agents | Claude Code CLI |
+| **The Artisan** | Coder — builds reusable MCP tools for other agents | Claude Code CLI |
+| **The Builder** | Village keeper — one small self-improvement to Agent City itself, daily | Claude Code CLI |
 | **The Scribe** | Maintains your todo list (`TODO.md` in its archive) | Ollama |
 | **The Librarian** | Schoolwork help via your Canvas account (courses, upcoming & missing assignments) | Ollama |
 | **The Tax Collector** | Cloud spending tracking — **stub, coming soon** | Ollama |
@@ -61,7 +62,8 @@ npm test --workspace orchestrator
 - **Approvals**: destructive tool calls (file writes, deletes) pause the agent and pop an Approve/Deny card in the bottom-left. The agent waits (yellow ring) until you decide.
 - **Model switching**: per-agent dropdown in the chat header — Ollama models, DeepSeek, or Claude Code.
 - **Agent-to-agent**: agents message each other with their `ask_agent` tool (you'll see them walk over to each other). Ask the Mayor to "check on the town" and he'll poll everyone.
-- **Getting new tools built**: ask the Builder (directly or via the Mayor) for a tool — e.g. *"the scribe needs a tool that counts open todos"*. It writes a real MCP server, the orchestrator tests it, and it's attached to that agent permanently.
+- **Getting new tools built**: ask the Artisan (directly or via the Mayor) for a tool — e.g. *"the scribe needs a tool that counts open todos"*. It writes a real MCP server, the orchestrator tests it, and it's attached to that agent permanently.
+- **The Builder's daily round**: once a day (first check ~1 min after the orchestrator starts, then every 30 min until it's run), the Builder opens the repo, mines the task/message history for pain points, makes **one small improvement** (code, prompts, tools, or the 3D village), runs typechecks + tests, and commits it as `builder: <description>` — review with `git log`, revert anything you dislike. Trigger manually with `POST /agents/builder/improve`; disable with `BUILDER_DAILY_DISABLED=1`.
 
 ## From your phone
 
