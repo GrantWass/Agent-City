@@ -1,0 +1,12 @@
+{
+  "name": "Agent City",
+  "short_name": "Agent City",
+  "description": "Visual mission control for your AI agents, rendered as a 3D town.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0d12",
+  "theme_color": "#0b0d12",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

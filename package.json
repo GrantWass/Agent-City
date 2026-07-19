@@ -1,0 +1,11 @@
+{
+  "name": "agent-city",
+  "private": true,
+  "workspaces": [
+    "orchestrator",
+    "frontend"
+  ],
+  "scripts": {
+    "dev:orchestrator": "npm run dev --workspace orchestrator"
+  }
+}

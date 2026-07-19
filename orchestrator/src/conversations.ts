@@ -1,0 +1,143 @@
+import { db } from "./db.js";
+
+export interface ConversationRecord {
+  id: number;
+  agent_id: string;
+  title: string;
+  created_at: string;
+}
+
+export function listConversations(agentId: string): ConversationRecord[] {
+  return db
+    .prepare(`SELECT * FROM conversations WHERE agent_id = ? ORDER BY id DESC`)
+    .all(agentId) as ConversationRecord[];
+}
+
+export function createConversation(agentId: string): ConversationRecord {
+  const result = db.prepare(`INSERT INTO conversations (agent_id) VALUES (?)`).run(agentId);
+  const id = Number(result.lastInsertRowid);
+  db.prepare(`UPDATE agents SET active_conversation_id = ? WHERE id = ?`).run(id, agentId);
+  return db.prepare(`SELECT * FROM conversations WHERE id = ?`).get(id) as ConversationRecord;
+}
+
+export function activateConversation(agentId: string, conversationId: number): boolean {
+  const row = db
+    .prepare(`SELECT id FROM conversations WHERE id = ? AND agent_id = ?`)
+    .get(conversationId, agentId);
+  if (!row) return false;
+  db.prepare(`UPDATE agents SET active_conversation_id = ? WHERE id = ?`).run(
+    conversationId,
+    agentId
+  );
+  return true;
+}
+
+export function getActiveConversationId(agentId: string): number {
+  const row = db
+    .prepare(`SELECT active_conversation_id FROM agents WHERE id = ?`)
+    .get(agentId) as { active_conversation_id: number | null } | undefined;
+  if (row?.active_conversation_id) return row.active_conversation_id;
+  return createConversation(agentId).id;
+}
+
+export function getConversationMessages(conversationId: number) {
+  return db
+    .prepare(
+      `SELECT role, content, created_at FROM messages WHERE conversation_id = ? ORDER BY id ASC`
+    )
+    .all(conversationId);
+}
+
+export function deleteConversation(agentId: string, conversationId: number): boolean {
+  const row = db
+    .prepare(`SELECT id FROM conversations WHERE id = ? AND agent_id = ?`)
+    .get(conversationId, agentId);
+  if (!row) return false;
+
+  db.prepare(`DELETE FROM messages_fts WHERE conversation_id = ?`).run(conversationId);
+  db.prepare(`DELETE FROM messages WHERE conversation_id = ?`).run(conversationId);
+  db.prepare(`DELETE FROM conversations WHERE id = ?`).run(conversationId);
+
+  const active = db
+    .prepare(`SELECT active_conversation_id FROM agents WHERE id = ?`)
+    .get(agentId) as { active_conversation_id: number | null } | undefined;
+  if (active?.active_conversation_id === conversationId) {
+    db.prepare(`UPDATE agents SET active_conversation_id = NULL WHERE id = ?`).run(agentId);
+  }
+  return true;
+}
+
+export interface RecallResult {
+  role: string;
+  content: string;
+  title: string;
+  created_at: string;
+}
+
+export function searchHistory(
+  agentId: string,
+  query: string,
+  excludeConversationId: number
+): RecallResult[] {
+  // FTS5 MATCH syntax chokes on punctuation; reduce the query to bare terms.
+  const terms = query.replace(/[^\p{L}\p{N} ]/gu, " ").trim().split(/\s+/).filter(Boolean);
+  if (!terms.length) return [];
+  const match = terms.map((t) => `"${t}"`).join(" OR ");
+
+  return db
+    .prepare(
+      `SELECT m.role, m.content, c.title, m.created_at
+       FROM messages_fts f
+       JOIN messages m ON m.id = f.message_id
+       JOIN conversations c ON c.id = m.conversation_id
+       WHERE f.agent_id = ? AND messages_fts MATCH ? AND m.conversation_id != ?
+       ORDER BY rank LIMIT 5`
+    )
+    .all(agentId, match, excludeConversationId) as RecallResult[];
+}
+
+export function getSummaryState(conversationId: number): {
+  summary: string;
+  summarizedThrough: number;
+} {
+  const row = db
+    .prepare(`SELECT summary, summarized_through FROM conversations WHERE id = ?`)
+    .get(conversationId) as { summary: string; summarized_through: number } | undefined;
+  return { summary: row?.summary ?? "", summarizedThrough: row?.summarized_through ?? 0 };
+}
+
+export function setSummaryState(
+  conversationId: number,
+  summary: string,
+  summarizedThrough: number
+) {
+  db.prepare(`UPDATE conversations SET summary = ?, summarized_through = ? WHERE id = ?`).run(
+    summary,
+    summarizedThrough,
+    conversationId
+  );
+}
+
+export function getClaudeSessionId(conversationId: number): string | null {
+  const row = db
+    .prepare(`SELECT claude_session_id FROM conversations WHERE id = ?`)
+    .get(conversationId) as { claude_session_id: string | null } | undefined;
+  return row?.claude_session_id ?? null;
+}
+
+export function setClaudeSessionId(conversationId: number, sessionId: string) {
+  db.prepare(`UPDATE conversations SET claude_session_id = ? WHERE id = ?`).run(
+    sessionId,
+    conversationId
+  );
+}
+
+export function maybeSetTitle(conversationId: number, firstMessage: string) {
+  const row = db
+    .prepare(`SELECT title FROM conversations WHERE id = ?`)
+    .get(conversationId) as { title: string } | undefined;
+  if (row && (row.title === "New conversation" || row.title === "")) {
+    const title = firstMessage.length > 48 ? `${firstMessage.slice(0, 48)}…` : firstMessage;
+    db.prepare(`UPDATE conversations SET title = ? WHERE id = ?`).run(title, conversationId);
+  }
+}

@@ -1,0 +1,1 @@
+{"root":["./src/agents.ts","./src/approvals.ts","./src/conversations.ts","./src/db.ts","./src/events.ts","./src/index.ts","./src/mcp.ts","./src/backends/claude-code.ts","./src/backends/deepseek.ts","./src/backends/index.ts","./src/backends/ollama.ts","./src/backends/types.ts"],"version":"5.9.3"}

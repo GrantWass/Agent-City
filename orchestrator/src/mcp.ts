@@ -1,0 +1,99 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import fs from "node:fs";
+
+export interface McpServerConfig {
+  id: string;
+  command: string;
+  args: string[];
+  /** If set, only these tools are offered to the model — servers like the
+   * filesystem one expose 14 tools (~3k tokens of specs), which swamps a
+   * small local model's context. */
+  onlyTools?: string[];
+}
+
+export interface McpTool {
+  serverId: string;
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+const clients = new Map<string, Client>();
+
+async function getClient(config: McpServerConfig): Promise<Client> {
+  const cached = clients.get(config.id);
+  if (cached) return cached;
+
+  // Pass the orchestrator's full environment through — the SDK's default child env
+  // strips custom vars, which would hide credentials (e.g. CANVAS_API_TOKEN) loaded
+  // from .env that integration servers need.
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([, v]) => v !== undefined)
+  ) as Record<string, string>;
+  const transport = new StdioClientTransport({ command: config.command, args: config.args, env });
+  const client = new Client({ name: "agent-city-orchestrator", version: "0.1.0" });
+  await client.connect(transport);
+  clients.set(config.id, client);
+  return client;
+}
+
+export async function listTools(configs: McpServerConfig[]): Promise<McpTool[]> {
+  const tools: McpTool[] = [];
+  for (const config of configs) {
+    const client = await getClient(config);
+    const result = await client.listTools();
+    for (const tool of result.tools) {
+      if (config.onlyTools && !config.onlyTools.includes(tool.name)) continue;
+      tools.push({
+        serverId: config.id,
+        name: tool.name,
+        description: tool.description ?? "",
+        inputSchema: (tool.inputSchema as Record<string, unknown>) ?? {},
+      });
+    }
+  }
+  return tools;
+}
+
+export async function callTool(
+  configs: McpServerConfig[],
+  toolName: string,
+  args: Record<string, unknown>
+): Promise<string> {
+  const tools = await listTools(configs);
+  const match = tools.find((t) => t.name === toolName);
+  if (!match) throw new Error(`Tool not available to this agent: ${toolName}`);
+
+  const config = configs.find((c) => c.id === match.serverId)!;
+  const client = await getClient(config);
+  const result = await client.callTool({ name: toolName, arguments: args });
+
+  const content = result.content as { type: string; text?: string }[];
+  return content
+    .filter((block) => block.type === "text")
+    .map((block) => block.text ?? "")
+    .join("\n");
+}
+
+// The lean set that covers day-to-day file work; the server's other 10 tools
+// (trees, media, batch reads, metadata) cost far more context than they earn.
+const CORE_FS_TOOLS = ["read_text_file", "write_file", "edit_file", "list_directory"];
+
+export function filesystemServer(id: string, dir: string): McpServerConfig {
+  fs.mkdirSync(dir, { recursive: true });
+  return {
+    id,
+    command: "npx",
+    args: ["-y", "@modelcontextprotocol/server-filesystem", dir],
+    onlyTools: CORE_FS_TOOLS,
+  };
+}
+
+export function nodeServer(id: string, scriptPath: string): McpServerConfig {
+  return { id, command: "node", args: [scriptPath] };
+}
+
+export function disconnectServer(id: string) {
+  clients.delete(id);
+}

@@ -1,0 +1,65 @@
+import { spawn } from "node:child_process";
+
+const CLAUDE_TIMEOUT_MS = 10 * 60 * 1000;
+
+export interface ClaudeCodeResult {
+  result: string;
+  sessionId: string;
+}
+
+/**
+ * Runs a task through the Claude Code CLI in headless mode. Unlike the chat
+ * backends, Claude Code brings its own agentic loop and tools (file edits,
+ * bash, search), scoped to `cwd`. Passing a previous sessionId resumes that
+ * session so the conversation keeps its memory.
+ */
+export function runClaudeCode(
+  prompt: string,
+  cwd: string,
+  sessionId?: string
+): Promise<ClaudeCodeResult> {
+  // acceptEdits auto-approves file edits; Bash is additionally allowlisted so the
+  // agent can run/test what it writes. Its reach is the workspace cwd by convention,
+  // but Bash is not hard-sandboxed — keep Builder tasks scoped accordingly.
+  const args = [
+    "-p",
+    prompt,
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "acceptEdits",
+    "--allowedTools",
+    "Bash",
+  ];
+  if (sessionId) args.push("--resume", sessionId);
+
+  return new Promise((resolve, reject) => {
+    const child = spawn("claude", args, { cwd, env: process.env });
+    let stdout = "";
+    let stderr = "";
+
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      reject(new Error("Claude Code task timed out after 10 minutes"));
+    }, CLAUDE_TIMEOUT_MS);
+
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code !== 0) {
+        return reject(new Error(`claude exited with code ${code}: ${stderr || stdout}`));
+      }
+      try {
+        const data = JSON.parse(stdout) as { result?: string; session_id?: string };
+        resolve({ result: data.result ?? "", sessionId: data.session_id ?? "" });
+      } catch {
+        reject(new Error(`Could not parse claude output: ${stdout.slice(0, 500)}`));
+      }
+    });
+  });
+}
