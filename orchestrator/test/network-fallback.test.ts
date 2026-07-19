@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isNetworkError } from "../src/agents.js";
+import { isFallbackWorthy, isNetworkError } from "../src/agents.js";
 
 describe("isNetworkError", () => {
   it("recognizes connectivity failures", () => {
@@ -15,5 +15,14 @@ describe("isNetworkError", () => {
     expect(isNetworkError(new Error("DeepSeek request failed: 401 unauthorized"))).toBe(false);
     expect(isNetworkError(new Error("Unknown agent: bogus"))).toBe(false);
     expect(isNetworkError(new Error("Tool not available to this agent: write_file"))).toBe(false);
+  });
+});
+
+describe("isFallbackWorthy", () => {
+  it("falls back on missing cloud API keys as well as network errors", () => {
+    expect(isFallbackWorthy(new Error("DEEPSEEK_API_KEY is not set"))).toBe(true);
+    expect(isFallbackWorthy(new Error("fetch failed"))).toBe(true);
+    expect(isFallbackWorthy(new Error("DeepSeek request failed: 401 unauthorized"))).toBe(false);
+    expect(isFallbackWorthy(new Error("Unknown agent: bogus"))).toBe(false);
   });
 });

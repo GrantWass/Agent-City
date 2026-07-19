@@ -247,6 +247,14 @@ export function isNetworkError(err: unknown): boolean {
   );
 }
 
+// A cloud backend that can't even authenticate (e.g. DEEPSEEK_API_KEY never set)
+// should degrade to the local model the same way a network drop does, instead of
+// hard-erroring the task.
+export function isFallbackWorthy(err: unknown): boolean {
+  const msg = String((err as Error)?.message ?? err);
+  return isNetworkError(err) || /API_KEY is not set/i.test(msg);
+}
+
 async function buildContext(
   conversationId: number,
   chat: (messages: ChatMessage[], system: string) => Promise<{ content: string | null }>
@@ -650,7 +658,7 @@ async function execTask(agentId: string, taskText: string, callChain: string[]):
       try {
         return await getBackend(activeBackend).chat(messages, systemPrompt, activeModel, toolSpecsArg);
       } catch (err) {
-        if (activeBackend === "ollama" || !isNetworkError(err)) throw err;
+        if (activeBackend === "ollama" || !isFallbackWorthy(err)) throw err;
         activeBackend = "ollama";
         activeModel = FALLBACK_MODEL;
         emitEvent({ type: "tool_call", agentId, tool: "offline-fallback", detail: FALLBACK_MODEL });
