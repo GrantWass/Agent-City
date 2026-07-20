@@ -38,16 +38,16 @@ npx tsc -b --noEmit                     # in frontend/
 ## Conventions & guardrails
 
 - Small, focused diffs. Match existing style; comments only for non-obvious constraints.
-- Never touch `orchestrator/.env`, `orchestrator/sandbox/`, or `orchestrator/data/`
-  contents (reading the DB for analysis is fine — it's SQLite at
-  `orchestrator/data/agent-city.sqlite`: `tasks`, `messages`, `conversations` tables).
-- Always verify before finishing: typecheck both workspaces you touched; run the
-  orchestrator test suite if you touched orchestrator code.
+- Never modify `orchestrator/.env`, `orchestrator/sandbox/`, or `orchestrator/data/`
+  (reading the DB for analysis is fine — SQLite at `orchestrator/data/agent-city.sqlite`:
+  `tasks`, `messages`, `conversations` tables).
+- Verify before finishing: typecheck what you touched; run the orchestrator test
+  suite for orchestrator changes. For user-facing behavior, drive the real app
+  (curl the API, Playwright screenshots) rather than trusting types.
 - Commit style: `builder: <what>` for Builder rounds; otherwise imperative summary.
-- The 3D look is deliberate: low-poly, warm golden-hour palette, fog stays LOW
-  (~0.011), no text labels on buildings, UI text small/compact.
-- User-facing behavior verification pattern: boot both dev servers and drive the
-  real app (curl the API; Playwright for screenshots) rather than trusting types.
+- Context discipline is a core design value: the local model is small, so keep
+  system prompts lean and tool lists allowlisted. The 3D scene stays low-poly and
+  uncluttered — prefer restraint over ornament.
 
 ## Feature proposals
 
