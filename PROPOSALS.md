@@ -2,7 +2,7 @@
 
 Ideas surfaced by the Builder during daily improvement rounds, for the user to consider.
 
-## 2026-07-19 — Auto-retry for failed scheduled rounds
+## 2026-07-19 — Auto-retry for failed scheduled rounds ✅ (implemented 2026-07-19 in `orchestrator/src/routines.ts`)
 
 When a daily improvement round errors (it happened on both 2026-07-19 and 2026-07-20 —
 `claude exited with code 1`, visible in the tasks table), nothing retries until the next

@@ -64,6 +64,26 @@ export function getConversationMessages(conversationId: number) {
     .all(conversationId);
 }
 
+/**
+ * Routine runs that get fresh conversations (the Builder's daily rounds) would
+ * silt up the dropdown forever; prune old ones. Git history remains the
+ * permanent record of what those rounds actually changed.
+ */
+export function pruneOldRoutineConversations(
+  agentId: string,
+  titlePrefix: string,
+  days = 14
+): number {
+  const rows = db
+    .prepare(
+      `SELECT id FROM conversations
+       WHERE agent_id = ? AND title LIKE ? AND created_at < datetime('now', ?)`
+    )
+    .all(agentId, `${titlePrefix}%`, `-${days} days`) as { id: number }[];
+  for (const row of rows) deleteConversation(agentId, row.id);
+  return rows.length;
+}
+
 export function deleteConversation(agentId: string, conversationId: number): boolean {
   const row = db
     .prepare(`SELECT id FROM conversations WHERE id = ? AND agent_id = ?`)

@@ -587,25 +587,35 @@ export function runTask(
  * and returns the task id immediately. Progress and the reply reach the client
  * over the WebSocket; the row tracks final status for polling/reconnects.
  */
-export function submitTask(agentId: string, taskText: string): number {
+export interface SubmitOptions {
+  /** Run in a specific conversation (routines use side-channels, not the active thread). */
+  conversationId?: number;
+  onDone?: (result: string) => void;
+  onError?: (err: Error) => void;
+}
+
+export function submitTask(agentId: string, taskText: string, opts: SubmitOptions = {}): number {
   const agent = getAgent(agentId);
   if (!agent) throw new Error(`Unknown agent: ${agentId}`);
 
+  const conversationId = opts.conversationId ?? getActiveConversationId(agentId);
   const row = db
     .prepare(`INSERT INTO tasks (agent_id, conversation_id, text) VALUES (?, ?, ?)`)
-    .run(agentId, getActiveConversationId(agentId), taskText);
+    .run(agentId, conversationId, taskText);
   const taskId = Number(row.lastInsertRowid);
 
-  runTask(agentId, taskText)
+  runTask(agentId, taskText, [], opts.conversationId)
     .then((result) => {
       db.prepare(
         `UPDATE tasks SET status = 'done', result = ?, finished_at = datetime('now') WHERE id = ?`
       ).run(result, taskId);
+      opts.onDone?.(result);
     })
     .catch((err) => {
       db.prepare(
         `UPDATE tasks SET status = 'error', error = ?, finished_at = datetime('now') WHERE id = ?`
       ).run(String((err as Error).message), taskId);
+      opts.onError?.(err as Error);
     });
 
   return taskId;

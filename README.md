@@ -99,6 +99,16 @@ Key design points:
 
 Everything lives in `orchestrator/data/agent-city.sqlite` (gitignored): agents, conversations, messages, search index, approvals, tool registrations. Delete the file for a factory reset. Agent workspaces are under `orchestrator/sandbox/`; Builder-made tools under `orchestrator/mcp-servers/`.
 
+## Daily routines & phone notifications
+
+Three routines run once per local day, whenever the orchestrator is awake (checked every 30 min; a failed routine retries once after 10 minutes):
+
+- **Builder round** (any hour) — one self-improvement to the codebase, committed to git
+- **Librarian sweep** (after 7am) — upcoming + missing Canvas assignments
+- **Mayor check-in** (after 8am) — polls the town, summarizes anything needing you
+
+Routine results run in each agent's "Town business" conversation and are **pushed to your phone** if you set up [ntfy](https://ntfy.sh): install the ntfy app, subscribe to the topic in `NTFY_TOPIC` (in `orchestrator/.env` — pick any hard-to-guess string), done. Approval requests push at high priority. Trigger any routine manually: `POST /routines/<id>/run` (ids: `builder-round`, `mayor-checkin`, `librarian-sweep`). Disable all with `ROUTINES_DISABLED=1`.
+
 ## Canvas setup (The Librarian)
 
 In Canvas: **Account → Settings → New Access Token**, then put it in `orchestrator/.env`:

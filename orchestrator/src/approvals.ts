@@ -1,5 +1,6 @@
 import { db } from "./db.js";
 import { emitEvent } from "./events.js";
+import { notify } from "./notify.js";
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS approvals (
@@ -32,6 +33,10 @@ export function requestApproval(
   const id = Number(result.lastInsertRowid);
 
   emitEvent({ type: "approval_requested", id, agentId, toolName, arguments: args });
+  notify(`Approval needed: ${agentId}`, `${toolName} ${JSON.stringify(args).slice(0, 200)}`, {
+    priority: "high",
+    tags: "hourglass_flowing_sand",
+  });
 
   return new Promise<boolean>((resolve) => {
     pending.set(id, { resolve });

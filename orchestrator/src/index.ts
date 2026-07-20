@@ -6,19 +6,20 @@ import { db } from "./db.js";
 import {
   AGENTS,
   DAILY_IMPROVEMENT_MARKER,
-  dailyImprovementPrompt,
   ensureAgentRow,
   getTask,
   restoreToolRegistrations,
   setAgentBackend,
   submitTask,
 } from "./agents.js";
+import { getRoutine, runRoutine, startRoutines } from "./routines.js";
 import { BACKENDS, type BackendId } from "./backends/index.js";
 import { bus, type AgentEvent } from "./events.js";
 import { decideApproval, listPendingApprovals } from "./approvals.js";
 import {
   activateConversation,
   createConversation,
+  pruneOldRoutineConversations,
   deleteConversation,
   getActiveConversationId,
   getConversationMessages,
@@ -157,44 +158,28 @@ app.register(async (fastify) => {
   });
 });
 
-// ---- The Builder's daily improvement round ----
-// Runs once per day, whenever the machine is awake to notice it's due.
-// Each round gets a fresh conversation (and thus a fresh Claude Code session).
-function improvementRanToday(): boolean {
-  const row = db
-    .prepare(
-      `SELECT count(*) AS n FROM tasks
-       WHERE agent_id = 'builder' AND text LIKE ? AND date(created_at) = date('now')`
-    )
-    .get(`${DAILY_IMPROVEMENT_MARKER}%`) as { n: number };
-  return row.n > 0;
+// ---- Scheduled routines (Builder round, Mayor check-in, Librarian sweep) ----
+if (!process.env.ROUTINES_DISABLED && !process.env.BUILDER_DAILY_DISABLED) {
+  startRoutines((msg) => app.log.info(msg));
 }
 
-function runImprovementRound(): number {
-  // Improvement rounds always run on Claude Code, even if the Builder's
-  // dropdown was switched to a chat model in the meantime.
-  const builder = AGENTS.find((a) => a.id === "builder");
-  if (builder && builder.modelBackend !== "claude-code") {
-    setAgentBackend("builder", "claude-code", "claude-code");
-  }
-  createConversation("builder");
-  return submitTask("builder", dailyImprovementPrompt());
-}
+// Prune old Builder-round conversations daily; git history is the real record.
+setInterval(
+  () => pruneOldRoutineConversations("builder", DAILY_IMPROVEMENT_MARKER),
+  24 * 60 * 60 * 1000
+);
+pruneOldRoutineConversations("builder", DAILY_IMPROVEMENT_MARKER);
 
-if (!process.env.BUILDER_DAILY_DISABLED) {
-  const check = () => {
-    if (!improvementRanToday()) {
-      app.log.info("starting the Builder's daily improvement round");
-      runImprovementRound();
-    }
-  };
-  setTimeout(check, 60 * 1000);
-  setInterval(check, 30 * 60 * 1000);
-}
+// Manual routine triggers (e.g. POST /routines/mayor-checkin/run).
+app.post<{ Params: { id: string } }>("/routines/:id/run", async (req, reply) => {
+  const routine = getRoutine(req.params.id);
+  if (!routine) return reply.code(404).send({ error: "No such routine" });
+  return { taskId: runRoutine(routine) };
+});
 
-// Manual trigger, e.g. to review a round on demand.
+// Back-compat alias for the Builder's round.
 app.post("/agents/builder/improve", async () => {
-  return { taskId: runImprovementRound() };
+  return { taskId: runRoutine(getRoutine("builder-round")!) };
 });
 
 const port = Number(process.env.PORT ?? 3001);
