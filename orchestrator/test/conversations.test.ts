@@ -4,6 +4,7 @@ import {
   activateConversation,
   createConversation,
   deleteConversation,
+  getA2AConversationId,
   getActiveConversationId,
   getConversationMessages,
   getSummaryState,
@@ -83,6 +84,16 @@ describe("conversations", () => {
     expect(searchHistory("tester", "xylophone", other.id).length).toBe(0);
     expect(getConversationMessages(c.id).length).toBe(0);
     expect(deleteConversation("tester", c.id)).toBe(false);
+  });
+
+  it("keeps the agent-to-agent side-channel separate from the active thread", () => {
+    const active = getActiveConversationId("tester");
+    const a2a = getA2AConversationId("tester");
+    expect(a2a).not.toBe(active);
+    // creating/fetching the side-channel never steals the active slot
+    expect(getActiveConversationId("tester")).toBe(active);
+    // and it's a stable, single conversation
+    expect(getA2AConversationId("tester")).toBe(a2a);
   });
 
   it("stores and returns rolling summary state", () => {

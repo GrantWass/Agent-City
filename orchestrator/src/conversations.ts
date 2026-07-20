@@ -32,6 +32,22 @@ export function activateConversation(agentId: string, conversationId: number): b
   return true;
 }
 
+/**
+ * Each agent's standing side-channel for incoming agent-to-agent messages.
+ * Created lazily and NEVER made active, so asks don't stain the thread the
+ * user (or the agent's own work) currently has open.
+ */
+export function getA2AConversationId(agentId: string): number {
+  const row = db
+    .prepare(`SELECT id FROM conversations WHERE agent_id = ? AND kind = 'a2a'`)
+    .get(agentId) as { id: number } | undefined;
+  if (row) return row.id;
+  const result = db
+    .prepare(`INSERT INTO conversations (agent_id, title, kind) VALUES (?, 'Town business', 'a2a')`)
+    .run(agentId);
+  return Number(result.lastInsertRowid);
+}
+
 export function getActiveConversationId(agentId: string): number {
   const row = db
     .prepare(`SELECT active_conversation_id FROM agents WHERE id = ?`)

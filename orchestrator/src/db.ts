@@ -84,6 +84,11 @@ if (!hasColumn("conversations", "summary")) {
   db.exec(`ALTER TABLE conversations ADD COLUMN summary TEXT NOT NULL DEFAULT ''`);
   db.exec(`ALTER TABLE conversations ADD COLUMN summarized_through INTEGER NOT NULL DEFAULT 0`);
 }
+// 'user' threads belong to the human; 'a2a' is each agent's side-channel for
+// incoming agent-to-agent messages, so asks never pollute the active thread.
+if (!hasColumn("conversations", "kind")) {
+  db.exec(`ALTER TABLE conversations ADD COLUMN kind TEXT NOT NULL DEFAULT 'user'`);
+}
 
 // The per-agent notes table was never used; per-conversation summaries replaced it.
 db.exec(`DROP TABLE IF EXISTS notes`);

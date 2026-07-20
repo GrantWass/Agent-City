@@ -5,6 +5,7 @@ import { getBackend, type BackendId, type ChatMessage } from "./backends/index.j
 import { emitEvent } from "./events.js";
 import { isDestructive, requestApproval } from "./approvals.js";
 import {
+  getA2AConversationId,
   getActiveConversationId,
   getClaudeSessionId,
   getSummaryState,
@@ -384,10 +385,13 @@ async function askAgent(
     // The timeout also breaks the mutual-wait case (A asks B while B asks A)
     // that the chain check can't see across separate task chains.
     const reply = await Promise.race([
+      // The target answers in its 'Town business' side-channel, never in
+      // whatever conversation it (or the user) currently has open.
       runTask(
         toId,
         `[Agent-to-agent] ${fromAgent?.name ?? fromId} says to you: ${message}`,
-        [...callChain, fromId]
+        [...callChain, fromId],
+        getA2AConversationId(toId)
       ),
       new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error("timed out waiting for reply")), ASK_TIMEOUT_MS)
@@ -549,8 +553,16 @@ export function dailyImprovementPrompt(): string {
     "- Verify before you finish: `npx tsc --noEmit` in orchestrator/ AND `npx tsc -b --noEmit` " +
     "in frontend/ (whichever you touched), plus `npm test` in orchestrator/ if you touched it.\n" +
     "- If checks fail and you can't fix them quickly, revert with `git checkout -- <files>`.\n" +
-    "- Commit your change: `git add -A && git commit -m \"builder: <short description>\"`.\n" +
-    "- End your reply with exactly one line: `IMPROVED: <one sentence>` or `SKIPPED: <reason>`."
+    "- Commit your change: `git add -A && git commit -m \"builder: <short description>\"`.\n\n" +
+    "Separately from the improvement, propose ONE new feature for the user to consider " +
+    "building later: read PROPOSALS.md at the repo root (create it if missing), skip " +
+    "anything already proposed there or already implemented, and append an entry:\n" +
+    "`## <date> — <title>` followed by 2-4 sentences: what it is, why it's valuable " +
+    "(grounded in what you saw in the code or DB today), and a rough approach. " +
+    "Include PROPOSALS.md in your commit.\n\n" +
+    "End your reply with exactly two lines:\n" +
+    "`IMPROVED: <one sentence>` (or `SKIPPED: <reason>`)\n" +
+    "`PROPOSED: <feature title>`"
   );
 }
 
@@ -561,10 +573,11 @@ const taskQueues = new Map<string, Promise<unknown>>();
 export function runTask(
   agentId: string,
   taskText: string,
-  callChain: string[] = []
+  callChain: string[] = [],
+  conversationId?: number
 ): Promise<string> {
   const previous = taskQueues.get(agentId) ?? Promise.resolve();
-  const next = previous.then(() => execTask(agentId, taskText, callChain));
+  const next = previous.then(() => execTask(agentId, taskText, callChain, conversationId));
   taskQueues.set(agentId, next.catch(() => {}));
   return next;
 }
@@ -602,12 +615,17 @@ export function getTask(taskId: number) {
   return db.prepare(`SELECT * FROM tasks WHERE id = ?`).get(taskId);
 }
 
-async function execTask(agentId: string, taskText: string, callChain: string[]): Promise<string> {
+async function execTask(
+  agentId: string,
+  taskText: string,
+  callChain: string[],
+  conversationOverride?: number
+): Promise<string> {
   const agent = getAgent(agentId);
   if (!agent) throw new Error(`Unknown agent: ${agentId}`);
 
   ensureAgentRow(agent);
-  const conversationId = getActiveConversationId(agentId);
+  const conversationId = conversationOverride ?? getActiveConversationId(agentId);
   setStatus(agentId, "working");
   logMessage(agentId, conversationId, "user", taskText);
   maybeSetTitle(conversationId, taskText);

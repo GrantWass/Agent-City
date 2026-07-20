@@ -171,6 +171,12 @@ function improvementRanToday(): boolean {
 }
 
 function runImprovementRound(): number {
+  // Improvement rounds always run on Claude Code, even if the Builder's
+  // dropdown was switched to a chat model in the meantime.
+  const builder = AGENTS.find((a) => a.id === "builder");
+  if (builder && builder.modelBackend !== "claude-code") {
+    setAgentBackend("builder", "claude-code", "claude-code");
+  }
   createConversation("builder");
   return submitTask("builder", dailyImprovementPrompt());
 }
