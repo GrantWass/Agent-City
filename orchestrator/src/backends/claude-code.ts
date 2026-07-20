@@ -34,7 +34,9 @@ export function runClaudeCode(
   if (sessionId) args.push("--resume", sessionId);
 
   return new Promise((resolve, reject) => {
-    const child = spawn("claude", args, { cwd, env: process.env });
+    // stdin must be closed explicitly: claude waits ~3s for piped stdin and can
+    // fail in headless runs if the pipe is left open.
+    const child = spawn("claude", args, { cwd, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
 
@@ -52,7 +54,10 @@ export function runClaudeCode(
     child.on("close", (code) => {
       clearTimeout(timer);
       if (code !== 0) {
-        return reject(new Error(`claude exited with code ${code}: ${stderr || stdout}`));
+        // Include both streams: stderr often holds only harmless warnings
+        // (e.g. the stdin-wait notice) while the real error is in stdout.
+        const detail = [stderr.trim(), stdout.trim()].filter(Boolean).join("\n") || "(no output)";
+        return reject(new Error(`claude exited with code ${code}: ${detail}`));
       }
       try {
         const data = JSON.parse(stdout) as { result?: string; session_id?: string };
