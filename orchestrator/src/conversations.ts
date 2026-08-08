@@ -43,7 +43,7 @@ export function getA2AConversationId(agentId: string): number {
     .get(agentId) as { id: number } | undefined;
   if (row) return row.id;
   const result = db
-    .prepare(`INSERT INTO conversations (agent_id, title, kind) VALUES (?, 'Town business', 'a2a')`)
+    .prepare(`INSERT INTO conversations (agent_id, title, kind) VALUES (?, 'Agent messages', 'a2a')`)
     .run(agentId);
   return Number(result.lastInsertRowid);
 }
@@ -122,12 +122,12 @@ export function searchHistory(
 
   return db
     .prepare(
-      `SELECT m.role, m.content, c.title, m.created_at
+      `SELECT m.role, m.content, c.title, m.created_at, m.importance
        FROM messages_fts f
        JOIN messages m ON m.id = f.message_id
        JOIN conversations c ON c.id = m.conversation_id
        WHERE f.agent_id = ? AND messages_fts MATCH ? AND m.conversation_id != ?
-       ORDER BY rank LIMIT 5`
+       ORDER BY m.importance DESC, rank, m.created_at DESC LIMIT 5`
     )
     .all(agentId, match, excludeConversationId) as RecallResult[];
 }

@@ -1,12 +1,20 @@
 import { useEffect, useState } from "react";
-import type { AgentEvent, PendingApproval } from "./api";
-import { decideApproval, fetchApprovals } from "./api";
+import { decideApproval, fetchApprovals, type Agent, type AgentEvent, type PendingApproval } from "./api";
 
-interface ApprovalTrayProps {
+interface Props {
+  agents: Agent[];
   onEvent: (listener: (event: AgentEvent) => void) => () => void;
 }
 
-export function ApprovalTray({ onEvent }: ApprovalTrayProps) {
+function age(createdAt: string): string {
+  const created = new Date(createdAt.includes("T") ? createdAt : `${createdAt}Z`);
+  const seconds = Math.floor((Date.now() - created.getTime()) / 1000);
+  if (seconds < 60) return "just now";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  return `${Math.floor(seconds / 3600)}h ago`;
+}
+
+export function ApprovalTray({ agents, onEvent }: Props) {
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
 
   useEffect(() => {
@@ -21,6 +29,7 @@ export function ApprovalTray({ onEvent }: ApprovalTrayProps) {
             agent_id: event.agentId,
             tool_name: event.toolName,
             arguments: JSON.stringify(event.arguments),
+            reason: event.reason ?? "",
             status: "pending",
             created_at: new Date().toISOString(),
           },
@@ -34,24 +43,39 @@ export function ApprovalTray({ onEvent }: ApprovalTrayProps) {
 
   if (approvals.length === 0) return null;
 
+  const name = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
+
   return (
     <div className="approval-tray">
-      {approvals.map((a) => (
-        <div key={a.id} className="approval-card">
-          <div className="approval-title">
-            {a.agent_id} wants to run <code>{a.tool_name}</code>
+      {approvals.map((a) => {
+        let args: string;
+        try {
+          args = Object.entries(JSON.parse(a.arguments))
+            .slice(0, 2)
+            .map(([k, v]) => `${k}: ${String(v).slice(0, 40)}`)
+            .join(" · ");
+        } catch {
+          args = a.arguments.slice(0, 80);
+        }
+
+        return (
+          <div key={a.id} className="approval-card">
+            <div className="approval-head">
+              <strong>{name(a.agent_id)}</strong>
+              <code>{a.tool_name}</code>
+              <span className="muted small">{age(a.created_at)}</span>
+            </div>
+            {a.reason && <div className="approval-reason">{a.reason}</div>}
+            {args && <div className="approval-args">{args}</div>}
+            <div className="row">
+              <button onClick={() => decideApproval(a.id, true)}>Approve</button>
+              <button className="ghost danger" onClick={() => decideApproval(a.id, false)}>
+                Deny
+              </button>
+            </div>
           </div>
-          <div className="approval-args">{a.arguments}</div>
-          <div className="approval-buttons">
-            <button className="approve" onClick={() => decideApproval(a.id, true)}>
-              Approve
-            </button>
-            <button className="deny" onClick={() => decideApproval(a.id, false)}>
-              Deny
-            </button>
-          </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

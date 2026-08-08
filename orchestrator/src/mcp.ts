@@ -32,7 +32,7 @@ async function getClient(config: McpServerConfig): Promise<Client> {
     Object.entries(process.env).filter(([, v]) => v !== undefined)
   ) as Record<string, string>;
   const transport = new StdioClientTransport({ command: config.command, args: config.args, env });
-  const client = new Client({ name: "agent-city-orchestrator", version: "0.1.0" });
+  const client = new Client({ name: "agent-orchestrator", version: "0.1.0" });
   await client.connect(transport);
   clients.set(config.id, client);
   return client;
@@ -92,6 +92,33 @@ export function filesystemServer(id: string, dir: string): McpServerConfig {
 
 export function nodeServer(id: string, scriptPath: string): McpServerConfig {
   return { id, command: "node", args: [scriptPath] };
+}
+
+/**
+ * The serializable form of a server, stored per-agent in the DB. Keeping it
+ * declarative is what lets the UI attach a tool without a code change.
+ */
+export type McpServerSpec =
+  | { id: string; kind: "filesystem"; dir: string; onlyTools?: string[] }
+  | { id: string; kind: "node"; script: string }
+  | { id: string; kind: "command"; command: string; args?: string[]; onlyTools?: string[] };
+
+export function resolveServer(spec: McpServerSpec): McpServerConfig {
+  switch (spec.kind) {
+    case "filesystem": {
+      const server = filesystemServer(spec.id, spec.dir);
+      return spec.onlyTools?.length ? { ...server, onlyTools: spec.onlyTools } : server;
+    }
+    case "node":
+      return nodeServer(spec.id, spec.script);
+    case "command":
+      return {
+        id: spec.id,
+        command: spec.command,
+        args: spec.args ?? [],
+        onlyTools: spec.onlyTools,
+      };
+  }
 }
 
 export function disconnectServer(id: string) {

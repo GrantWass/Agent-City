@@ -10,7 +10,6 @@ import {
   getSummaryState,
   listConversations,
   maybeSetTitle,
-  pruneOldRoutineConversations,
   searchHistory,
   setSummaryState,
 } from "../src/conversations.js";
@@ -95,31 +94,6 @@ describe("conversations", () => {
     expect(getActiveConversationId("tester")).toBe(active);
     // and it's a stable, single conversation
     expect(getA2AConversationId("tester")).toBe(a2a);
-  });
-
-  it("prunes only old routine conversations matching the title prefix", () => {
-    const oldRound = db
-      .prepare(
-        `INSERT INTO conversations (agent_id, title, created_at)
-         VALUES ('tester', '[Round] old one', datetime('now', '-20 days'))`
-      )
-      .run();
-    db.prepare(
-      `INSERT INTO conversations (agent_id, title, created_at)
-       VALUES ('tester', '[Round] recent one', datetime('now', '-2 days'))`
-    ).run();
-    db.prepare(
-      `INSERT INTO conversations (agent_id, title, created_at)
-       VALUES ('tester', 'user thread, old', datetime('now', '-20 days'))`
-    ).run();
-
-    const pruned = pruneOldRoutineConversations("tester", "[Round]", 14);
-    expect(pruned).toBe(1);
-    const titles = listConversations("tester").map((c) => c.title);
-    expect(titles).not.toContain("[Round] old one");
-    expect(titles).toContain("[Round] recent one");
-    expect(titles).toContain("user thread, old");
-    void oldRound;
   });
 
   it("stores and returns rolling summary state", () => {

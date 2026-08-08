@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { AgentEvent, AgentRecord } from "./api";
+import type { Agent, AgentEvent } from "./api";
 
 interface Entry {
   id: number;
@@ -8,18 +8,18 @@ interface Entry {
   kind: "tool" | "talk" | "error" | "approval";
 }
 
-interface ActivityLogProps {
-  agents: AgentRecord[];
+interface Props {
+  agents: Agent[];
   onEvent: (listener: (event: AgentEvent) => void) => () => void;
 }
 
-const MAX_ENTRIES = 60;
+const MAX_ENTRIES = 200;
 let nextId = 1;
 
-export function ActivityLog({ agents, onEvent }: ActivityLogProps) {
+export function ActivityLog({ agents, onEvent }: Props) {
   const [entries, setEntries] = useState<Entry[]>([]);
-  const [open, setOpen] = useState(true);
   const listRef = useRef<HTMLDivElement>(null);
+  // Held in a ref so renaming an agent doesn't resubscribe and drop the log.
   const namesRef = useRef(new Map<string, string>());
 
   useEffect(() => {
@@ -40,7 +40,7 @@ export function ActivityLog({ agents, onEvent }: ActivityLogProps) {
           "tool"
         );
       } else if (event.type === "interaction") {
-        push(`${name(event.fromId)} 🗣 ${name(event.toId)}`, "talk");
+        push(`${name(event.fromId)} asked ${name(event.toId)}`, "talk");
       } else if (event.type === "status" && event.status === "error") {
         push(`${name(event.agentId)} hit an error`, "error");
       } else if (event.type === "approval_requested") {
@@ -54,21 +54,14 @@ export function ActivityLog({ agents, onEvent }: ActivityLogProps) {
   }, [entries]);
 
   return (
-    <div className={`activity-log ${open ? "" : "collapsed"}`}>
-      <button className="activity-header" onClick={() => setOpen((o) => !o)}>
-        Activity {open ? "▾" : "▸"}
-      </button>
-      {open && (
-        <div className="activity-list" ref={listRef}>
-          {entries.length === 0 && <div className="activity-empty">Quiet in town…</div>}
-          {entries.map((e) => (
-            <div key={e.id} className={`activity-entry activity-${e.kind}`}>
-              <span className="activity-time">{e.time}</span>
-              {e.text}
-            </div>
-          ))}
+    <div className="activity" ref={listRef}>
+      {entries.length === 0 && <p className="muted small">Nothing yet.</p>}
+      {entries.map((e) => (
+        <div key={e.id} className={`activity-entry activity-${e.kind}`}>
+          <span className="activity-time">{e.time}</span>
+          {e.text}
         </div>
-      )}
+      ))}
     </div>
   );
 }

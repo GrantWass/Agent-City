@@ -1,0 +1,338 @@
+import path from "node:path";
+import { db } from "./db.js";
+import { emitEvent } from "./events.js";
+import type { BackendId } from "./backends/index.js";
+import { resolveServer, type McpServerConfig, type McpServerSpec } from "./mcp.js";
+
+export const SANDBOX_ROOT = path.resolve(import.meta.dirname, "../sandbox");
+export const MCP_SERVERS_DIR = path.resolve(import.meta.dirname, "../mcp-servers");
+export const INTEGRATIONS_DIR = path.resolve(import.meta.dirname, "../integrations");
+export const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
+
+/**
+ * Capability flags gate the built-in tools an agent is offered. They exist so the
+ * behaviour that used to be hardcoded to specific agent ids is a checkbox instead.
+ */
+export const CAPABILITIES = ["toolsmith", "todos", "directives"] as const;
+export type Capability = (typeof CAPABILITIES)[number];
+
+export type BackendChoice = BackendId | "claude-code";
+
+export interface AgentDef {
+  id: string;
+  name: string;
+  role: string;
+  systemPrompt: string;
+  modelBackend: BackendChoice;
+  model: string;
+  /** Working directory for claude-code agents; defaults to a per-agent sandbox. */
+  workspaceDir: string | null;
+  mcpServerSpecs: McpServerSpec[];
+  capabilities: Capability[];
+  enabled: boolean;
+  sortOrder: number;
+  status: string;
+}
+
+interface AgentRow {
+  id: string;
+  name: string;
+  role: string;
+  system_prompt: string;
+  model_backend: string;
+  model: string;
+  workspace_dir: string | null;
+  mcp_servers: string;
+  capabilities: string;
+  enabled: number;
+  sort_order: number;
+  status: string;
+}
+
+function parseJsonArray<T>(raw: string): T[] {
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function toDef(row: AgentRow): AgentDef {
+  return {
+    id: row.id,
+    name: row.name,
+    role: row.role,
+    systemPrompt: row.system_prompt,
+    modelBackend: row.model_backend as BackendChoice,
+    model: row.model,
+    workspaceDir: row.workspace_dir,
+    mcpServerSpecs: parseJsonArray<McpServerSpec>(row.mcp_servers),
+    capabilities: parseJsonArray<string>(row.capabilities).filter((c): c is Capability =>
+      (CAPABILITIES as readonly string[]).includes(c)
+    ),
+    enabled: row.enabled === 1,
+    sortOrder: row.sort_order,
+    status: row.status,
+  };
+}
+
+export function listAgents(includeDisabled = true): AgentDef[] {
+  const rows = db
+    .prepare(`SELECT * FROM agents ${includeDisabled ? "" : "WHERE enabled = 1"} ORDER BY sort_order, id`)
+    .all() as AgentRow[];
+  return rows.map(toDef);
+}
+
+export function getAgent(id: string): AgentDef | undefined {
+  const row = db.prepare(`SELECT * FROM agents WHERE id = ?`).get(id) as AgentRow | undefined;
+  return row ? toDef(row) : undefined;
+}
+
+/** The MCP servers an agent can actually call, with declarative specs resolved to commands. */
+export function agentServers(agent: AgentDef): McpServerConfig[] {
+  return agent.mcpServerSpecs.map(resolveServer);
+}
+
+/** The workspace a claude-code agent runs in. */
+export function agentWorkspace(agent: AgentDef): string {
+  return agent.workspaceDir ?? path.join(SANDBOX_ROOT, agent.id);
+}
+
+export function hasCapability(agent: AgentDef, capability: Capability): boolean {
+  return agent.capabilities.includes(capability);
+}
+
+const ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+
+export interface AgentInput {
+  id?: string;
+  name?: string;
+  role?: string;
+  systemPrompt?: string;
+  modelBackend?: string;
+  model?: string;
+  workspaceDir?: string | null;
+  mcpServerSpecs?: McpServerSpec[];
+  capabilities?: string[];
+  enabled?: boolean;
+  sortOrder?: number;
+}
+
+export function createAgent(input: AgentInput): AgentDef {
+  const id = (input.id ?? "").trim();
+  if (!ID_PATTERN.test(id)) {
+    throw new Error("Agent id must be lowercase letters, digits and dashes");
+  }
+  if (getAgent(id)) throw new Error(`Agent '${id}' already exists`);
+
+  const maxOrder = (db.prepare(`SELECT COALESCE(MAX(sort_order), 0) AS n FROM agents`).get() as {
+    n: number;
+  }).n;
+
+  db.prepare(
+    `INSERT INTO agents
+       (id, name, role, system_prompt, model_backend, model, workspace_dir,
+        mcp_servers, capabilities, enabled, sort_order)
+     VALUES (@id, @name, @role, @systemPrompt, @modelBackend, @model, @workspaceDir,
+             @mcpServers, @capabilities, @enabled, @sortOrder)`
+  ).run({
+    id,
+    name: input.name?.trim() || id,
+    role: input.role ?? "",
+    systemPrompt: input.systemPrompt ?? "",
+    modelBackend: input.modelBackend ?? "ollama",
+    model: input.model ?? "qwen3:8b",
+    workspaceDir: input.workspaceDir ?? null,
+    mcpServers: JSON.stringify(input.mcpServerSpecs ?? []),
+    capabilities: JSON.stringify(input.capabilities ?? []),
+    enabled: input.enabled === false ? 0 : 1,
+    sortOrder: input.sortOrder ?? maxOrder + 1,
+  });
+
+  const agent = getAgent(id)!;
+  emitEvent({ type: "roster" });
+  return agent;
+}
+
+const UPDATABLE: Record<string, (v: unknown) => unknown> = {
+  name: (v) => String(v),
+  role: (v) => String(v),
+  systemPrompt: (v) => String(v),
+  modelBackend: (v) => String(v),
+  model: (v) => String(v),
+  workspaceDir: (v) => (v === null || v === "" ? null : String(v)),
+  mcpServerSpecs: (v) => JSON.stringify(v ?? []),
+  capabilities: (v) => JSON.stringify(v ?? []),
+  enabled: (v) => (v ? 1 : 0),
+  sortOrder: (v) => Number(v),
+};
+
+const COLUMN: Record<string, string> = {
+  name: "name",
+  role: "role",
+  systemPrompt: "system_prompt",
+  modelBackend: "model_backend",
+  model: "model",
+  workspaceDir: "workspace_dir",
+  mcpServerSpecs: "mcp_servers",
+  capabilities: "capabilities",
+  enabled: "enabled",
+  sortOrder: "sort_order",
+};
+
+export function updateAgent(id: string, patch: AgentInput): AgentDef | undefined {
+  if (!getAgent(id)) return undefined;
+
+  const sets: string[] = [];
+  const values: unknown[] = [];
+  for (const [key, transform] of Object.entries(UPDATABLE)) {
+    if (!(key in patch)) continue;
+    sets.push(`${COLUMN[key]} = ?`);
+    values.push(transform((patch as Record<string, unknown>)[key]));
+  }
+  if (sets.length) {
+    db.prepare(`UPDATE agents SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
+  }
+
+  const agent = getAgent(id)!;
+  emitEvent({ type: "roster" });
+  if ("modelBackend" in patch || "model" in patch) {
+    emitEvent({
+      type: "backend",
+      agentId: id,
+      modelBackend: agent.modelBackend,
+      model: agent.model,
+    });
+  }
+  return agent;
+}
+
+export function deleteAgent(id: string): boolean {
+  const result = db.prepare(`DELETE FROM agents WHERE id = ?`).run(id);
+  if (result.changes === 0) return false;
+  db.prepare(`DELETE FROM messages_fts WHERE agent_id = ?`).run(id);
+  db.prepare(`DELETE FROM tasks WHERE agent_id = ?`).run(id);
+  db.prepare(`UPDATE todos SET assigned_agent_id = NULL WHERE assigned_agent_id = ?`).run(id);
+  emitEvent({ type: "roster" });
+  return true;
+}
+
+export function setAgentStatus(agentId: string, status: string) {
+  db.prepare(`UPDATE agents SET status = ? WHERE id = ?`).run(status, agentId);
+  emitEvent({ type: "status", agentId, status });
+}
+
+export function setAgentBackend(id: string, modelBackend: BackendChoice, model: string) {
+  if (!getAgent(id)) throw new Error(`Unknown agent: ${id}`);
+  updateAgent(id, { modelBackend, model });
+}
+
+// ---- First-run seed ----------------------------------------------------------
+
+const DEFAULT_AGENTS: AgentInput[] = [
+  {
+    id: "orchestrator",
+    name: "Orchestrator",
+    role: "Routes work to the other agents and owns the shared todo list",
+    modelBackend: "ollama",
+    model: "qwen3:8b",
+    capabilities: ["todos"],
+    systemPrompt:
+      "You are the orchestrator. You answer the user directly when you can, and " +
+      "delegate to a specialist with ask_agent when the work is theirs. The agent " +
+      "list in your ask_agent tool is authoritative — read the roles there rather " +
+      "than assuming who does what.\n\n" +
+      "You own the shared todo list. Use list_todos before answering questions about " +
+      "outstanding work, add_todo when the user (or an agent) surfaces something that " +
+      "needs doing later, and complete_todo when an item is finished.\n\n" +
+      "When you message an agent you are speaking directly TO them: address them as " +
+      "'you', ask one concrete question, never refer to them in the third person.",
+  },
+  {
+    id: "coder",
+    name: "Coder",
+    role: "Writes code and builds reusable MCP tools for other agents",
+    modelBackend: "claude-code",
+    model: "claude-code",
+    workspaceDir: MCP_SERVERS_DIR,
+    capabilities: ["toolsmith", "directives", "todos"],
+    systemPrompt:
+      "You write code, and in particular you build small single-purpose MCP tool " +
+      "servers that other agents can use. Keep each tool focused; verify it runs " +
+      "before handing it over.",
+  },
+  {
+    id: "maintainer",
+    name: "Maintainer",
+    role: "Improves this orchestrator project itself",
+    modelBackend: "claude-code",
+    model: "claude-code",
+    workspaceDir: REPO_ROOT,
+    capabilities: ["directives", "todos"],
+    systemPrompt:
+      "You improve this agent orchestrator project: its code, tools, prompts, and UI. " +
+      "Your workspace is the project repository. Prefer small, verified diffs.",
+  },
+  {
+    id: "coursework",
+    name: "Coursework",
+    role: "Canvas courses, assignments and deadlines",
+    modelBackend: "ollama",
+    model: "qwen3:8b",
+    capabilities: ["todos"],
+    mcpServerSpecs: [
+      { id: "canvas", kind: "node", script: path.join(INTEGRATIONS_DIR, "canvas.js") },
+    ],
+    systemPrompt:
+      "You help the user with schoolwork using your Canvas tools: list_courses, " +
+      "get_upcoming_assignments, get_missing_submissions, and get_course_assignments. " +
+      "Canvas leaves courses from past semesters 'active', so when the user says 'my " +
+      "classes' prefer the most recent term; get_upcoming_assignments returning empty " +
+      "likely means a school break, not an error. Report due dates readably and include " +
+      "point values when known. You may also answer study questions directly.",
+  },
+];
+
+const DEFAULT_ROUTINES = [
+  {
+    id: "morning-checkin",
+    agent_id: "orchestrator",
+    title: "Morning check-in",
+    earliest_hour: 8,
+    fresh_conversation: 0,
+    prompt:
+      "Do the morning rounds: ask each other agent (one ask_agent each) whether " +
+      "anything needs the user's attention today. Check list_todos for anything open " +
+      "and overdue. Then reply with a short summary of anything actionable — or 'All " +
+      "quiet.' if there is nothing. Keep it under 120 words.",
+  },
+  {
+    id: "coursework-sweep",
+    agent_id: "coursework",
+    title: "Daily assignment sweep",
+    earliest_hour: 7,
+    fresh_conversation: 0,
+    prompt:
+      "Check get_upcoming_assignments and get_missing_submissions. Summarize anything " +
+      "due in the next two weeks or missing, with dates and points. If both are empty, " +
+      "reply 'Nothing due.' If Canvas errors (e.g. an expired token), say plainly that " +
+      "the Canvas token needs regenerating.",
+  },
+];
+
+/** Populates an empty database once. Never overwrites an existing roster. */
+export function seedDefaults() {
+  const count = (db.prepare(`SELECT count(*) AS n FROM agents`).get() as { n: number }).n;
+  if (count > 0) return;
+
+  for (const [i, agent] of DEFAULT_AGENTS.entries()) {
+    createAgent({ ...agent, sortOrder: i });
+  }
+  for (const routine of DEFAULT_ROUTINES) {
+    db.prepare(
+      `INSERT INTO routines (id, agent_id, title, prompt, earliest_hour, fresh_conversation)
+       VALUES (@id, @agent_id, @title, @prompt, @earliest_hour, @fresh_conversation)`
+    ).run(routine);
+  }
+}

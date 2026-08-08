@@ -11,6 +11,15 @@ export type AgentEvent =
     }
   | { type: "backend"; agentId: string; modelBackend: string; model: string }
   | { type: "tool_call"; agentId: string; tool: string; detail: string }
+  // How much of the history budget this turn actually used, so the UI can show
+  // context pressure instead of the user guessing when to start a new thread.
+  | {
+      type: "context";
+      agentId: string;
+      conversationId: number;
+      used: number;
+      budget: number;
+    }
   | { type: "interaction"; fromId: string; toId: string }
   | {
       type: "approval_requested";
@@ -18,8 +27,14 @@ export type AgentEvent =
       agentId: string;
       toolName: string;
       arguments: Record<string, unknown>;
+      reason?: string;
     }
-  | { type: "approval_decided"; id: number; agentId: string; approved: boolean };
+  | { type: "approval_decided"; id: number; agentId: string; approved: boolean }
+  // The roster or the shared todo list changed; clients refetch rather than
+  // trying to reconcile a partial diff.
+  | { type: "roster" }
+  | { type: "todos" }
+  | { type: "routines" };
 
 export const bus = new EventEmitter();
 

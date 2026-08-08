@@ -1,22 +1,40 @@
 import { useEffect, useRef, useState } from "react";
+import { AgentSidebar } from "./AgentSidebar";
+import { ConversationView } from "./ConversationView";
+import { AgentConfigPanel } from "./AgentConfigPanel";
+import { TodoPanel } from "./TodoPanel";
+import { RoutinePanel } from "./RoutinePanel";
 import { ActivityLog } from "./ActivityLog";
 import { ApprovalTray } from "./ApprovalTray";
-import { CityScene } from "./scene/CityScene";
-import { TaskPanel } from "./TaskPanel";
 import { useAgents } from "./useAgents";
 import "./App.css";
 
+type Tab = "config" | "todos" | "routines" | "activity";
+
+const TABS: { id: Tab; label: string }[] = [
+  { id: "config", label: "Config" },
+  { id: "todos", label: "Todos" },
+  { id: "routines", label: "Routines" },
+  { id: "activity", label: "Activity" },
+];
+
 function App() {
-  const { agents, onEvent, wsEpoch } = useAgents();
+  const { agents, onEvent, wsEpoch, connected, refresh } = useAgents();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>("todos");
   const [unread, setUnread] = useState<Record<string, number>>({});
   const [currentTool, setCurrentTool] = useState<Record<string, string>>({});
   const selectedRef = useRef(selectedId);
   selectedRef.current = selectedId;
 
+  // Select the first agent once the roster arrives, so the app is never blank.
+  useEffect(() => {
+    if (!selectedId && agents.length) setSelectedId(agents[0].id);
+  }, [agents, selectedId]);
+
   useEffect(() => {
     return onEvent((event) => {
-      // A reply from an agent whose panel isn't open counts as unread.
+      // A reply from an agent whose thread isn't open counts as unread.
       if (
         event.type === "message" &&
         event.role === "assistant" &&
@@ -25,7 +43,7 @@ function App() {
       ) {
         setUnread((prev) => ({ ...prev, [event.agentId]: (prev[event.agentId] ?? 0) + 1 }));
       }
-      // Track what tool each agent is currently using, cleared when it stops working.
+      // Track what tool each agent is running, cleared when it stops working.
       if (event.type === "tool_call") {
         setCurrentTool((prev) => ({ ...prev, [event.agentId]: event.tool }));
       }
@@ -50,26 +68,52 @@ function App() {
     });
   }
 
+  const selected = agents.find((a) => a.id === selectedId) ?? null;
+
   return (
-    <div id="root-app">
-      <CityScene
+    <div className="app">
+      <AgentSidebar
         agents={agents}
         selectedId={selectedId}
         unread={unread}
         currentTool={currentTool}
+        connected={connected}
         onSelect={handleSelect}
-        onEvent={onEvent}
+        onRosterChange={refresh}
       />
-      <TaskPanel
-        agents={agents}
-        selectedId={selectedId}
-        unread={unread}
+
+      <ConversationView
+        agent={selected}
         wsEpoch={wsEpoch}
-        onSelect={handleSelect}
         onEvent={onEvent}
       />
-      <ActivityLog agents={agents} onEvent={onEvent} />
-      <ApprovalTray onEvent={onEvent} />
+
+      <aside className="rail">
+        <nav className="rail-tabs">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              className={`rail-tab ${tab === t.id ? "active" : ""}`}
+              onClick={() => setTab(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </nav>
+        <div className="rail-body">
+          {tab === "config" && (
+            <AgentConfigPanel agent={selected} agents={agents} onSaved={refresh} onDeleted={() => {
+              setSelectedId(null);
+              refresh();
+            }} />
+          )}
+          {tab === "todos" && <TodoPanel agents={agents} onEvent={onEvent} />}
+          {tab === "routines" && <RoutinePanel agents={agents} onEvent={onEvent} />}
+          {tab === "activity" && <ActivityLog agents={agents} onEvent={onEvent} />}
+        </div>
+      </aside>
+
+      <ApprovalTray agents={agents} onEvent={onEvent} />
     </div>
   );
 }
