@@ -32,7 +32,7 @@ import {
   MCP_SERVERS_DIR,
   type AgentDef,
 } from "./roster.js";
-import { callTodoTool, TODO_TOOL_NAMES, TODO_TOOLS } from "./todos.js";
+import { callTodoTool, TODO_OWNER_TOOLS, TODO_TOOL_NAMES, TODO_WRITE_TOOLS } from "./todos.js";
 import { allocateBudget, estimateTokens } from "./tokenizer.js";
 import { recordUsage } from "./usage.js";
 
@@ -485,7 +485,9 @@ function builtinTools(agent: AgentDef) {
     description: string;
     parameters: Record<string, unknown>;
   }[];
-  if (hasCapability(agent, "todos")) tools.push(...TODO_TOOLS);
+  // Recording work is open to any agent; acting on the list is the owner's job.
+  if (hasCapability(agent, "todos")) tools.push(...TODO_WRITE_TOOLS);
+  if (hasCapability(agent, "todos-owner")) tools.push(...TODO_OWNER_TOOLS);
   if (hasCapability(agent, "toolsmith")) tools.push(...TOOLSMITH_TOOLS);
   return tools;
 }

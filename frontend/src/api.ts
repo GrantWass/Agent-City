@@ -38,6 +38,7 @@ export interface Agent {
   mcpServerSpecs: McpServerSpec[];
   capabilities: string[];
   autoApprove: string[];
+  category: string;
   enabled: boolean;
   sortOrder: number;
   status: AgentStatus;
@@ -48,6 +49,7 @@ export type AgentInput = Partial<Omit<Agent, "status" | "sortOrder">> & { id?: s
 export const fetchAgents = () => request<Agent[]>("/agents");
 export const fetchBackends = () => request<string[]>("/backends");
 export const fetchCapabilities = () => request<string[]>("/capabilities");
+export const fetchCategories = () => request<string[]>("/agents/categories");
 
 export const createAgent = (input: AgentInput) =>
   request<Agent>("/agents", { method: "POST", body: body(input) });

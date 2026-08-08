@@ -12,6 +12,7 @@ import {
   defaultAgentIds,
   getAgent,
   listAgents,
+  listCategories,
   resetAgentPrompt,
   restoreDefaultAgents,
   seedDefaults,
@@ -71,6 +72,8 @@ await app.register(websocket);
 app.get("/agents", async () => listAgents());
 
 app.get("/capabilities", async () => CAPABILITIES);
+
+app.get("/agents/categories", async () => listCategories());
 
 app.get("/backends", async () => [...Object.keys(BACKENDS), "claude-code"]);
 

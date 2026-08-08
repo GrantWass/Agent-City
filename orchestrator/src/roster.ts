@@ -13,7 +13,7 @@ export const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
  * Capability flags gate the built-in tools an agent is offered. They exist so the
  * behaviour that used to be hardcoded to specific agent ids is a checkbox instead.
  */
-export const CAPABILITIES = ["toolsmith", "todos", "directives"] as const;
+export const CAPABILITIES = ["toolsmith", "todos", "todos-owner", "directives"] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 
 export type BackendChoice = BackendId | "claude-code";
@@ -31,6 +31,8 @@ export interface AgentDef {
   capabilities: Capability[];
   /** Tool names this agent may run without an approval prompt. */
   autoApprove: string[];
+  /** Free-text grouping label for the sidebar; '' means ungrouped. */
+  category: string;
   enabled: boolean;
   sortOrder: number;
   status: string;
@@ -47,6 +49,7 @@ interface AgentRow {
   mcp_servers: string;
   capabilities: string;
   auto_approve: string;
+  category: string;
   enabled: number;
   sort_order: number;
   status: string;
@@ -75,6 +78,7 @@ function toDef(row: AgentRow): AgentDef {
       (CAPABILITIES as readonly string[]).includes(c)
     ),
     autoApprove: parseJsonArray<string>(row.auto_approve).map(String),
+    category: row.category ?? "",
     enabled: row.enabled === 1,
     sortOrder: row.sort_order,
     status: row.status,
@@ -120,6 +124,7 @@ export interface AgentInput {
   mcpServerSpecs?: McpServerSpec[];
   capabilities?: string[];
   autoApprove?: string[];
+  category?: string;
   enabled?: boolean;
   sortOrder?: number;
 }
@@ -138,9 +143,9 @@ export function createAgent(input: AgentInput): AgentDef {
   db.prepare(
     `INSERT INTO agents
        (id, name, role, system_prompt, model_backend, model, workspace_dir,
-        mcp_servers, capabilities, auto_approve, enabled, sort_order)
+        mcp_servers, capabilities, auto_approve, category, enabled, sort_order)
      VALUES (@id, @name, @role, @systemPrompt, @modelBackend, @model, @workspaceDir,
-             @mcpServers, @capabilities, @autoApprove, @enabled, @sortOrder)`
+             @mcpServers, @capabilities, @autoApprove, @category, @enabled, @sortOrder)`
   ).run({
     id,
     name: input.name?.trim() || id,
@@ -152,6 +157,7 @@ export function createAgent(input: AgentInput): AgentDef {
     mcpServers: JSON.stringify(input.mcpServerSpecs ?? []),
     capabilities: JSON.stringify(input.capabilities ?? []),
     autoApprove: JSON.stringify(input.autoApprove ?? []),
+    category: input.category?.trim() ?? "",
     enabled: input.enabled === false ? 0 : 1,
     sortOrder: input.sortOrder ?? maxOrder + 1,
   });
@@ -171,6 +177,7 @@ const UPDATABLE: Record<string, (v: unknown) => unknown> = {
   mcpServerSpecs: (v) => JSON.stringify(v ?? []),
   capabilities: (v) => JSON.stringify(v ?? []),
   autoApprove: (v) => JSON.stringify(v ?? []),
+  category: (v) => String(v ?? "").trim(),
   enabled: (v) => (v ? 1 : 0),
   sortOrder: (v) => Number(v),
 };
@@ -185,6 +192,7 @@ const COLUMN: Record<string, string> = {
   mcpServerSpecs: "mcp_servers",
   capabilities: "capabilities",
   autoApprove: "auto_approve",
+  category: "category",
   enabled: "enabled",
   sortOrder: "sort_order",
 };
@@ -226,6 +234,14 @@ export function deleteAgent(id: string): boolean {
   return true;
 }
 
+/** Distinct categories currently in use, for autocomplete in the config form. */
+export function listCategories(): string[] {
+  const rows = db
+    .prepare(`SELECT DISTINCT category FROM agents WHERE category != '' ORDER BY category`)
+    .all() as { category: string }[];
+  return rows.map((r) => r.category);
+}
+
 /** Adds a tool to an agent's auto-approve list. Idempotent. */
 export function addAutoApprove(id: string, tool: string): AgentDef | undefined {
   const agent = getAgent(id);
@@ -254,15 +270,19 @@ const DEFAULT_AGENTS: AgentInput[] = [
     role: "Routes work to the other agents and owns the shared todo list",
     modelBackend: "ollama",
     model: "qwen3:8b",
-    capabilities: ["todos"],
+    category: "Core",
+    // Any agent can record a todo; only this one acts on the list.
+    capabilities: ["todos", "todos-owner"],
     systemPrompt:
       "You are the orchestrator. You answer the user directly when you can, and " +
       "delegate to a specialist with ask_agent when the work is theirs. The agent " +
       "list in your ask_agent tool is authoritative — read the roles there rather " +
       "than assuming who does what.\n\n" +
-      "You own the shared todo list. Use list_todos before answering questions about " +
-      "outstanding work, add_todo when the user (or an agent) surfaces something that " +
-      "needs doing later, and complete_todo when an item is finished.\n\n" +
+      "You own the shared todo list. Other agents can add items to it, but you are " +
+      "the only one who acts on it: use list_todos to see what is outstanding, " +
+      "add_todo to record new work, complete_todo when something is finished, and " +
+      "assign_todo to hand an item to the right agent or change its priority. When " +
+      "an agent reports something outstanding, put it on the list and drive it.\n\n" +
       "When you message an agent you are speaking directly TO them: address them as " +
       "'you', ask one concrete question, never refer to them in the third person.",
   },
@@ -273,11 +293,13 @@ const DEFAULT_AGENTS: AgentInput[] = [
     modelBackend: "claude-code",
     model: "claude-code",
     workspaceDir: MCP_SERVERS_DIR,
+    category: "Coding",
     capabilities: ["toolsmith", "directives", "todos"],
     systemPrompt:
       "You write code, and in particular you build small single-purpose MCP tool " +
       "servers that other agents can use. Keep each tool focused; verify it runs " +
-      "before handing it over.",
+      "before handing it over. If you notice work that needs doing later, record it " +
+      "with add_todo — the orchestrator owns the list and will act on it.",
   },
   {
     id: "maintainer",
@@ -286,10 +308,13 @@ const DEFAULT_AGENTS: AgentInput[] = [
     modelBackend: "claude-code",
     model: "claude-code",
     workspaceDir: REPO_ROOT,
+    category: "Coding",
     capabilities: ["directives", "todos"],
     systemPrompt:
       "You improve this agent orchestrator project: its code, tools, prompts, and UI. " +
-      "Your workspace is the project repository. Prefer small, verified diffs.",
+      "Your workspace is the project repository. Prefer small, verified diffs. If you " +
+      "find work worth doing later, record it with add_todo — the orchestrator owns " +
+      "the list and will act on it.",
   },
   {
     id: "coursework",
@@ -297,6 +322,7 @@ const DEFAULT_AGENTS: AgentInput[] = [
     role: "Canvas courses, assignments and deadlines",
     modelBackend: "ollama",
     model: "qwen3:8b",
+    category: "Personal",
     capabilities: ["todos"],
     mcpServerSpecs: [
       { id: "canvas", kind: "node", script: path.join(INTEGRATIONS_DIR, "canvas.js") },

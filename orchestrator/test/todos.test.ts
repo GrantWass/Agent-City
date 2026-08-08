@@ -7,6 +7,8 @@ import {
   deleteTodo,
   listTodos,
   updateTodo,
+  TODO_OWNER_TOOLS,
+  TODO_WRITE_TOOLS,
 } from "../src/todos.js";
 
 beforeEach(() => {
@@ -95,5 +97,34 @@ describe("agent-facing todo tools", () => {
 
   it("says so plainly when the list is empty", () => {
     expect(callTodoTool("list_todos", {}, "a")).toBe("The todo list is empty.");
+  });
+});
+
+describe("todo ownership split", () => {
+  it("offers recording tools separately from acting tools", () => {
+    expect(TODO_WRITE_TOOLS.map((t) => t.name)).toEqual(["list_todos", "add_todo"]);
+    expect(TODO_OWNER_TOOLS.map((t) => t.name)).toEqual(["complete_todo", "assign_todo"]);
+  });
+
+  it("assigns an item to an agent and changes priority", () => {
+    const todo = addTodo({ text: "route this" });
+    const out = callTodoTool("assign_todo", { id: todo.id, agentId: "coder", priority: 1 }, "orchestrator");
+    expect(out).toContain("@coder");
+    const updated = listTodos("open")[0];
+    expect(updated.assigned_agent_id).toBe("coder");
+    expect(updated.priority).toBe(1);
+  });
+
+  it("unassigns with an empty agentId", () => {
+    const todo = addTodo({ text: "hand back", assignedAgentId: "coder" });
+    callTodoTool("assign_todo", { id: todo.id, agentId: "" }, "orchestrator");
+    expect(listTodos("open")[0].assigned_agent_id).toBeNull();
+  });
+
+  it("validates assign arguments", () => {
+    const todo = addTodo({ text: "x" });
+    expect(callTodoTool("assign_todo", { id: "nope" }, "a")).toContain("must be a number");
+    expect(callTodoTool("assign_todo", { id: todo.id }, "a")).toContain("agentId or a priority");
+    expect(callTodoTool("assign_todo", { id: 9999, agentId: "z" }, "a")).toContain("no todo");
   });
 });

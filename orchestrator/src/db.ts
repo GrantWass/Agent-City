@@ -30,6 +30,8 @@ db.exec(`
     -- JSON array of tool names this agent may run without asking, so routine
     -- work (a coder writing files) stops prompting on every call.
     auto_approve TEXT NOT NULL DEFAULT '[]',
+    -- Free-text grouping label for the sidebar; '' means ungrouped.
+    category TEXT NOT NULL DEFAULT '',
     enabled INTEGER NOT NULL DEFAULT 1,
     sort_order INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'idle',
@@ -175,6 +177,7 @@ function addColumn(table: string, column: string, definition: string) {
 }
 
 addColumn("agents", "auto_approve", `TEXT NOT NULL DEFAULT '[]'`);
+addColumn("agents", "category", `TEXT NOT NULL DEFAULT ''`);
 addColumn("routines", "schedule", `TEXT NOT NULL DEFAULT '0 8 * * *'`);
 
 // Routines used to run at "the first tick at or after this local hour"; carry

@@ -4,6 +4,7 @@ import {
   deleteAgent,
   fetchBackends,
   fetchCapabilities,
+  fetchCategories,
   fetchDefaultAgentIds,
   resetAgentPrompt,
   testMcpServer,
@@ -23,7 +24,8 @@ interface Props {
 }
 
 const CAPABILITY_HELP: Record<string, string> = {
-  todos: "Can read and write the shared todo list",
+  todos: "Can see the shared todo list and add items to it",
+  "todos-owner": "Can also complete and assign items — give this to one agent",
   toolsmith: "Can build and attach MCP tools to other agents",
   directives: "Honors REGISTER_TOOL:/TODO: lines in claude-code replies",
 };
@@ -35,6 +37,7 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
   const [backends, setBackends] = useState<string[]>([]);
   const [capabilities, setCapabilities] = useState<string[]>([]);
   const [defaultIds, setDefaultIds] = useState<string[]>([]);
+  const [categories, setCategories] = useState<string[]>([]);
   const [serverChecks, setServerChecks] = useState<Record<number, Check>>({});
   const [workspaceCheck, setWorkspaceCheck] = useState<Check>({ state: "idle" });
   const [saving, setSaving] = useState(false);
@@ -46,6 +49,11 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
     fetchCapabilities().then(setCapabilities).catch(console.error);
     fetchDefaultAgentIds().then(setDefaultIds).catch(console.error);
   }, []);
+
+  // Refresh suggestions when the roster changes, so a new category shows up.
+  useEffect(() => {
+    fetchCategories().then(setCategories).catch(console.error);
+  }, [agents]);
 
   // Reset the form whenever a different agent is selected. Comparing by id (not
   // object identity) keeps in-progress edits alive across roster refreshes.
@@ -135,6 +143,7 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
         mcpServerSpecs: draft.mcpServerSpecs,
         capabilities: draft.capabilities,
         autoApprove: draft.autoApprove,
+        category: draft.category,
         enabled: draft.enabled,
       });
       onSaved();
@@ -185,6 +194,21 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
           onChange={(e) => set("role", e.target.value)}
           placeholder="Shown to other agents in ask_agent"
         />
+      </label>
+
+      <label>
+        Category
+        <input
+          list="config-categories"
+          value={draft.category}
+          onChange={(e) => set("category", e.target.value)}
+          placeholder="Groups this agent in the sidebar"
+        />
+        <datalist id="config-categories">
+          {categories.map((c) => (
+            <option key={c} value={c} />
+          ))}
+        </datalist>
       </label>
 
       <div className="field">

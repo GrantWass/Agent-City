@@ -8,14 +8,16 @@ it is editable from the UI. Nothing about an agent lives in code.
 
 ## What's in the UI
 
-- **Agent list** — live status (idle / working / waiting / error), unread replies,
-  and the tool an agent is currently running.
+- **Agent list** — grouped by category (Coding, Core, …) with collapsible
+  sections, live status (idle / working / waiting / error), unread replies, and
+  the tool an agent is currently running.
 - **Conversations** — per-agent threads with a context meter, so you can see how
   much of the history budget a thread is using before it starts summarizing.
 - **Config** — name, role, system prompt, backend + model, workspace directory,
   MCP servers, and capability flags. Add, disable, or delete agents here.
-- **Todos** — one shared backlog. Agents read and write it through built-in
-  tools, so "what's outstanding?" has a single answer.
+- **Todos** — one shared backlog. Any agent can record an item it runs into;
+  only the owner (the Orchestrator by default) completes and assigns them, so
+  work gets captured widely but driven from one place.
 - **Routines** — scheduled prompts per agent on a cron expression (presets or
   free text, validated live), with last-run status and a "run now" button. A run
   missed while the machine was off still fires once it comes back.
@@ -34,19 +36,22 @@ one, and **Restore defaults** recreates default agents you deleted.
 
 Seeded on first run into an empty database, then yours to change:
 
-| Agent | Role | Backend |
-|---|---|---|
-| **Orchestrator** | Routes work to the others; owns the shared todo list | Ollama |
-| **Coder** | Writes code and builds reusable MCP tools for other agents | Claude Code CLI |
-| **Maintainer** | Improves this project itself | Claude Code CLI |
-| **Coursework** | Canvas courses, assignments, deadlines | Ollama |
+| Agent | Category | Role | Backend |
+|---|---|---|---|
+| **Orchestrator** | Core | Routes work to the others; owns the shared todo list | Ollama |
+| **Coder** | Coding | Writes code and builds reusable MCP tools for other agents | Claude Code CLI |
+| **Maintainer** | Coding | Improves this project itself | Claude Code CLI |
+| **Coursework** | Personal | Canvas courses, assignments, deadlines | Ollama |
+
+Categories are free text — rename them, or add your own, in an agent's config.
 
 ## Capabilities
 
 Capability flags gate the built-in tools an agent is offered, so behavior is a
 checkbox rather than a hardcoded agent id:
 
-- `todos` — can read and write the shared todo list
+- `todos` — can see the shared todo list and add items to it
+- `todos-owner` — can also complete and assign items; give this to one agent
 - `toolsmith` — can build MCP tool servers and attach them to other agents
 - `directives` — honors `REGISTER_TOOL:` / `TODO:` lines in claude-code replies
 

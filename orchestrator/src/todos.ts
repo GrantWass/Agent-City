@@ -127,7 +127,8 @@ export function clearCompleted(): number {
 
 // ---- Agent-facing tools ------------------------------------------------------
 
-export const TODO_TOOLS = [
+/** Any agent with the 'todos' capability can see the list and record new items. */
+export const TODO_WRITE_TOOLS = [
   {
     name: "list_todos",
     description:
@@ -160,6 +161,13 @@ export const TODO_TOOLS = [
       required: ["text"],
     },
   },
+];
+
+/**
+ * Acting on the list — closing items and handing them out — belongs to the one
+ * agent that owns it, so items don't get quietly closed by whoever touched them.
+ */
+export const TODO_OWNER_TOOLS = [
   {
     name: "complete_todo",
     description: "Mark an item on the shared todo list as done, by its numeric id.",
@@ -169,7 +177,23 @@ export const TODO_TOOLS = [
       required: ["id"],
     },
   },
+  {
+    name: "assign_todo",
+    description:
+      "Assign an item on the shared todo list to an agent, or change its priority.",
+    parameters: {
+      type: "object",
+      properties: {
+        id: { type: "number", description: "The todo id" },
+        agentId: { type: "string", description: "Agent to own it; empty string to unassign" },
+        priority: { type: "number", description: "1 = high, 2 = normal, 3 = low" },
+      },
+      required: ["id"],
+    },
+  },
 ];
+
+export const TODO_TOOLS = [...TODO_WRITE_TOOLS, ...TODO_OWNER_TOOLS];
 
 function formatTodo(todo: Todo): string {
   const box = todo.status === "done" ? "x" : todo.status === "in_progress" ? "~" : " ";
@@ -209,6 +233,19 @@ export function callTodoTool(
     if (!Number.isFinite(id)) return "Error: 'id' must be a number.";
     const todo = updateTodo(id, { status: "done" });
     return todo ? `Completed #${todo.id}: ${todo.text}` : `Error: no todo with id ${id}.`;
+  }
+
+  if (name === "assign_todo") {
+    const id = Number(args.id);
+    if (!Number.isFinite(id)) return "Error: 'id' must be a number.";
+    const patch: TodoInput = {};
+    if (typeof args.agentId === "string") patch.assignedAgentId = args.agentId || null;
+    if (typeof args.priority === "number") patch.priority = args.priority;
+    if (!Object.keys(patch).length) return "Error: give an agentId or a priority.";
+    const todo = updateTodo(id, patch);
+    if (!todo) return `Error: no todo with id ${id}.`;
+    const owner = todo.assigned_agent_id ? `@${todo.assigned_agent_id}` : "nobody";
+    return `Updated #${todo.id}: ${todo.text} — assigned to ${owner}, priority ${todo.priority}.`;
   }
 
   return `Error: unknown todo tool '${name}'`;

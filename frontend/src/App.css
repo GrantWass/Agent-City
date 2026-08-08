@@ -1019,3 +1019,61 @@ legend {
   font-size: 12px;
   color: var(--muted);
 }
+
+/* ---- Agent groups ----------------------------------------------------------- */
+
+.agent-group {
+  margin-bottom: 6px;
+}
+
+.group-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.group-header:hover {
+  color: var(--text);
+}
+
+.caret {
+  display: inline-block;
+  font-size: 9px;
+  transition: transform 0.12s ease;
+}
+
+.caret.closed {
+  transform: rotate(-90deg);
+}
+
+.group-name {
+  flex: 1;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.group-working {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse 1.4s ease-in-out infinite;
+}

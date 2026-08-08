@@ -5,6 +5,7 @@ import {
   getAgent,
   hasCapability,
   listAgents,
+  listCategories,
   updateAgent,
 } from "../src/roster.js";
 
@@ -62,5 +63,29 @@ describe("roster CRUD", () => {
 
   it("returns undefined when patching an agent that does not exist", () => {
     expect(updateAgent("ghost", { role: "x" })).toBeUndefined();
+  });
+});
+
+describe("categories", () => {
+  it("stores and trims a category", () => {
+    const agent = createAgent({ id: "cat-a", category: "  Coding  " });
+    expect(agent.category).toBe("Coding");
+  });
+
+  it("defaults to ungrouped and lists distinct categories in use", () => {
+    createAgent({ id: "cat-b" });
+    createAgent({ id: "cat-c", category: "Personal" });
+    expect(getAgent("cat-b")!.category).toBe("");
+    const cats = listCategories();
+    expect(cats).toContain("Coding");
+    expect(cats).toContain("Personal");
+    // Ungrouped agents contribute nothing, and there are no duplicates.
+    expect(cats).toEqual([...new Set(cats)].sort());
+  });
+
+  it("can move an agent between categories and clear one", () => {
+    createAgent({ id: "cat-d", category: "Coding" });
+    expect(updateAgent("cat-d", { category: "Research" })!.category).toBe("Research");
+    expect(updateAgent("cat-d", { category: "" })!.category).toBe("");
   });
 });

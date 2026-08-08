@@ -26,8 +26,10 @@ npx tsc -b --noEmit                      # in frontend/
   queues, the tool loop, `ask_agent` (runs in the target's side-channel
   conversation), offline fallback to local Ollama (`isFallbackWorthy`), and the
   toolsmith flow (`REGISTER_TOOL:` / `TODO:` directives).
-- `orchestrator/src/todos.ts` — the shared backlog plus the built-in
-  `list_todos` / `add_todo` / `complete_todo` tools agents call.
+- `orchestrator/src/todos.ts` — the shared backlog and its built-in tools, split
+  by ownership: the `todos` capability grants `list_todos`/`add_todo` so any
+  agent can record work, while `todos-owner` adds `complete_todo`/`assign_todo`
+  and should belong to exactly one agent (the orchestrator by default).
 - `orchestrator/src/routines.ts` — DB-backed schedules driven by cron
   expressions, one-shot retry on failure, last-run status per routine. `isDue`
   compares the last matching cron slot against `last_run_at`, so a run missed
@@ -45,8 +47,9 @@ npx tsc -b --noEmit                      # in frontend/
   (headless `claude -p`, sessions resumed per conversation).
 - `orchestrator/src/mcp.ts` — MCP client. `McpServerSpec` is the serializable,
   UI-editable form; `onlyTools` allowlists keep tool specs small.
-- `frontend/src/` — `AgentSidebar`, `ConversationView`, `AgentConfigPanel`,
-  `TodoPanel`, `RoutinePanel`, `ActivityLog`, `ApprovalTray`.
+- `frontend/src/` — `AgentSidebar` (grouped by the agent's free-text
+  `category`), `ConversationView`, `AgentConfigPanel`, `TodoPanel`,
+  `RoutinePanel`, `UsagePanel`, `ActivityLog`, `ApprovalTray`.
 
 ## Conventions & guardrails
 
