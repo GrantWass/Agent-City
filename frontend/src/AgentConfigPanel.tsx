@@ -4,9 +4,15 @@ import {
   deleteAgent,
   fetchBackends,
   fetchCapabilities,
+  fetchDefaultAgentIds,
+  resetAgentPrompt,
+  testMcpServer,
+  testPath,
   updateAgent,
   type Agent,
   type McpServerSpec,
+  type PathCheck,
+  type ServerCheck,
 } from "./api";
 
 interface Props {
@@ -22,10 +28,15 @@ const CAPABILITY_HELP: Record<string, string> = {
   directives: "Honors REGISTER_TOOL:/TODO: lines in claude-code replies",
 };
 
+type Check = { state: "idle" | "testing" | "done"; ok?: boolean; message?: string };
+
 export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
   const [draft, setDraft] = useState<Agent | null>(agent);
   const [backends, setBackends] = useState<string[]>([]);
   const [capabilities, setCapabilities] = useState<string[]>([]);
+  const [defaultIds, setDefaultIds] = useState<string[]>([]);
+  const [serverChecks, setServerChecks] = useState<Record<number, Check>>({});
+  const [workspaceCheck, setWorkspaceCheck] = useState<Check>({ state: "idle" });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [savedAt, setSavedAt] = useState(0);
@@ -33,6 +44,7 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
   useEffect(() => {
     fetchBackends().then(setBackends).catch(console.error);
     fetchCapabilities().then(setCapabilities).catch(console.error);
+    fetchDefaultAgentIds().then(setDefaultIds).catch(console.error);
   }, []);
 
   // Reset the form whenever a different agent is selected. Comparing by id (not
@@ -40,11 +52,14 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
   useEffect(() => {
     setDraft(agent);
     setError("");
+    setServerChecks({});
+    setWorkspaceCheck({ state: "idle" });
   }, [agent?.id]);
 
   if (!agent || !draft) return <p className="muted">Select an agent to configure it.</p>;
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(agent);
+  const hasDefault = defaultIds.includes(draft.id);
 
   function set<K extends keyof Agent>(key: K, value: Agent[K]) {
     setDraft((prev) => (prev ? { ...prev, [key]: value } : prev));
@@ -61,10 +76,12 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
 
   function updateServer(index: number, patch: Partial<McpServerSpec>) {
     if (!draft) return;
-    const next = draft.mcpServerSpecs.map((s, i) =>
-      i === index ? ({ ...s, ...patch } as McpServerSpec) : s
+    set(
+      "mcpServerSpecs",
+      draft.mcpServerSpecs.map((s, i) => (i === index ? ({ ...s, ...patch } as McpServerSpec) : s))
     );
-    set("mcpServerSpecs", next);
+    // The spec changed, so any previous verdict is stale.
+    setServerChecks((prev) => ({ ...prev, [index]: { state: "idle" } }));
   }
 
   function addServer() {
@@ -73,6 +90,34 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
       ...draft.mcpServerSpecs,
       { id: `server-${draft.mcpServerSpecs.length + 1}`, kind: "node", script: "" },
     ]);
+  }
+
+  async function runServerTest(index: number) {
+    if (!draft) return;
+    setServerChecks((prev) => ({ ...prev, [index]: { state: "testing" } }));
+    try {
+      const result: ServerCheck = await testMcpServer(draft.mcpServerSpecs[index]);
+      setServerChecks((prev) => ({
+        ...prev,
+        [index]: { state: "done", ok: result.ok, message: result.message },
+      }));
+    } catch (err) {
+      setServerChecks((prev) => ({
+        ...prev,
+        [index]: { state: "done", ok: false, message: (err as Error).message },
+      }));
+    }
+  }
+
+  async function runWorkspaceTest() {
+    if (!draft?.workspaceDir) return;
+    setWorkspaceCheck({ state: "testing" });
+    try {
+      const result: PathCheck = await testPath(draft.workspaceDir, "dir");
+      setWorkspaceCheck({ state: "done", ok: result.ok, message: result.message });
+    } catch (err) {
+      setWorkspaceCheck({ state: "done", ok: false, message: (err as Error).message });
+    }
   }
 
   async function handleSave() {
@@ -89,6 +134,7 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
         workspaceDir: draft.workspaceDir,
         mcpServerSpecs: draft.mcpServerSpecs,
         capabilities: draft.capabilities,
+        autoApprove: draft.autoApprove,
         enabled: draft.enabled,
       });
       onSaved();
@@ -97,6 +143,18 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
       setError((err as Error).message);
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleResetPrompt() {
+    if (!draft) return;
+    if (!window.confirm("Restore the shipped system prompt and role for this agent?")) return;
+    try {
+      const restored = await resetAgentPrompt(draft.id);
+      setDraft(restored);
+      onSaved();
+    } catch (err) {
+      setError((err as Error).message);
     }
   }
 
@@ -129,14 +187,22 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
         />
       </label>
 
-      <label>
-        System prompt
+      <div className="field">
+        <div className="label-row">
+          <label htmlFor={`prompt-${draft.id}`}>System prompt</label>
+          {hasDefault && (
+            <button className="ghost small" onClick={handleResetPrompt} type="button">
+              Reset to default
+            </button>
+          )}
+        </div>
         <textarea
+          id={`prompt-${draft.id}`}
           rows={10}
           value={draft.systemPrompt}
           onChange={(e) => set("systemPrompt", e.target.value)}
         />
-      </label>
+      </div>
 
       <div className="row">
         <label className="grow">
@@ -164,14 +230,30 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
         </label>
       </div>
 
-      <label>
-        Workspace directory
+      <div className="field">
+        <div className="label-row">
+          <label htmlFor={`workspace-${draft.id}`}>Workspace directory</label>
+          {draft.workspaceDir && (
+            <button className="ghost small" onClick={runWorkspaceTest} type="button">
+              {workspaceCheck.state === "testing" ? "Checking…" : "Check"}
+            </button>
+          )}
+        </div>
         <input
+          id={`workspace-${draft.id}`}
           value={draft.workspaceDir ?? ""}
-          onChange={(e) => set("workspaceDir", e.target.value || null)}
+          onChange={(e) => {
+            set("workspaceDir", e.target.value || null);
+            setWorkspaceCheck({ state: "idle" });
+          }}
           placeholder="Blank = private sandbox (claude-code only)"
         />
-      </label>
+        {workspaceCheck.state === "done" && (
+          <span className={`check-result ${workspaceCheck.ok ? "ok" : "bad"}`}>
+            {workspaceCheck.ok ? "✓" : "✕"} {workspaceCheck.message}
+          </span>
+        )}
+      </div>
 
       <fieldset>
         <legend>Capabilities</legend>
@@ -193,73 +275,125 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
       <fieldset>
         <legend>MCP servers</legend>
         {draft.mcpServerSpecs.length === 0 && <p className="muted small">None attached.</p>}
-        {draft.mcpServerSpecs.map((spec, i) => (
-          <div key={i} className="server-row">
-            <div className="row">
-              <input
-                className="grow"
-                value={spec.id}
-                onChange={(e) => updateServer(i, { id: e.target.value })}
-                placeholder="id"
-              />
-              <select
-                value={spec.kind}
-                onChange={(e) => updateServer(i, { kind: e.target.value } as Partial<McpServerSpec>)}
-              >
-                <option value="node">node</option>
-                <option value="filesystem">filesystem</option>
-                <option value="command">command</option>
-              </select>
-              <button
-                className="ghost danger"
-                onClick={() =>
-                  set(
-                    "mcpServerSpecs",
-                    draft.mcpServerSpecs.filter((_, j) => j !== i)
-                  )
-                }
-                title="Remove"
-              >
-                ×
-              </button>
-            </div>
-            {spec.kind === "node" && (
-              <input
-                value={spec.script}
-                onChange={(e) => updateServer(i, { script: e.target.value })}
-                placeholder="Absolute path to the .js server"
-              />
-            )}
-            {spec.kind === "filesystem" && (
-              <input
-                value={spec.dir}
-                onChange={(e) => updateServer(i, { dir: e.target.value })}
-                placeholder="Directory the agent may read/write"
-              />
-            )}
-            {spec.kind === "command" && (
+        {draft.mcpServerSpecs.map((spec, i) => {
+          const check = serverChecks[i] ?? { state: "idle" };
+          return (
+            <div key={i} className="server-row">
               <div className="row">
                 <input
                   className="grow"
-                  value={spec.command}
-                  onChange={(e) => updateServer(i, { command: e.target.value })}
-                  placeholder="command"
+                  value={spec.id}
+                  onChange={(e) => updateServer(i, { id: e.target.value })}
+                  placeholder="id"
                 />
-                <input
-                  className="grow"
-                  value={(spec.args ?? []).join(" ")}
+                <select
+                  value={spec.kind}
                   onChange={(e) =>
-                    updateServer(i, { args: e.target.value.split(/\s+/).filter(Boolean) })
+                    updateServer(i, { kind: e.target.value } as Partial<McpServerSpec>)
                   }
-                  placeholder="args"
-                />
+                >
+                  <option value="node">node</option>
+                  <option value="filesystem">filesystem</option>
+                  <option value="command">command</option>
+                </select>
+                <button
+                  className="ghost danger"
+                  type="button"
+                  onClick={() => {
+                    set(
+                      "mcpServerSpecs",
+                      draft.mcpServerSpecs.filter((_, j) => j !== i)
+                    );
+                    setServerChecks({});
+                  }}
+                  title="Remove"
+                >
+                  ×
+                </button>
               </div>
-            )}
-          </div>
-        ))}
-        <button className="ghost" onClick={addServer}>
+              {spec.kind === "node" && (
+                <input
+                  value={spec.script}
+                  onChange={(e) => updateServer(i, { script: e.target.value })}
+                  placeholder="Absolute path to the .js server"
+                />
+              )}
+              {spec.kind === "filesystem" && (
+                <input
+                  value={spec.dir}
+                  onChange={(e) => updateServer(i, { dir: e.target.value })}
+                  placeholder="Directory the agent may read/write"
+                />
+              )}
+              {spec.kind === "command" && (
+                <div className="row">
+                  <input
+                    className="grow"
+                    value={spec.command}
+                    onChange={(e) => updateServer(i, { command: e.target.value })}
+                    placeholder="command"
+                  />
+                  <input
+                    className="grow"
+                    value={(spec.args ?? []).join(" ")}
+                    onChange={(e) =>
+                      updateServer(i, { args: e.target.value.split(/\s+/).filter(Boolean) })
+                    }
+                    placeholder="args"
+                  />
+                </div>
+              )}
+              <div className="row">
+                <button
+                  className="ghost small"
+                  type="button"
+                  onClick={() => runServerTest(i)}
+                  disabled={check.state === "testing"}
+                >
+                  {check.state === "testing" ? "Starting…" : "Test connection"}
+                </button>
+                {check.state === "done" && (
+                  <span className={`check-result ${check.ok ? "ok" : "bad"}`}>
+                    {check.ok ? "✓" : "✕"} {check.message}
+                  </span>
+                )}
+              </div>
+            </div>
+          );
+        })}
+        <button className="ghost" type="button" onClick={addServer}>
           + Add server
         </button>
+      </fieldset>
+
+      <fieldset>
+        <legend>Auto-approved tools</legend>
+        {draft.autoApprove.length === 0 ? (
+          <p className="muted small">
+            None. Destructive tools will ask each time; use “Always allow” on an approval to add one.
+          </p>
+        ) : (
+          <div className="chips">
+            {draft.autoApprove.map((tool) => (
+              <span key={tool} className="chip">
+                <code>{tool}</code>
+                <button
+                  className="chip-x"
+                  type="button"
+                  title="Remove"
+                  onClick={() =>
+                    set(
+                      "autoApprove",
+                      draft.autoApprove.filter((t) => t !== tool)
+                    )
+                  }
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
       </fieldset>
 
       <label className="check">

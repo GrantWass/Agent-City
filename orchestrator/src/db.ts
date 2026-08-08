@@ -27,6 +27,9 @@ db.exec(`
     mcp_servers TEXT NOT NULL DEFAULT '[]',
     -- JSON array of capability flags ('toolsmith', 'directives', 'todo').
     capabilities TEXT NOT NULL DEFAULT '[]',
+    -- JSON array of tool names this agent may run without asking, so routine
+    -- work (a coder writing files) stops prompting on every call.
+    auto_approve TEXT NOT NULL DEFAULT '[]',
     enabled INTEGER NOT NULL DEFAULT 1,
     sort_order INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'idle',
@@ -112,8 +115,8 @@ db.exec(`
     agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
     title TEXT NOT NULL,
     prompt TEXT NOT NULL,
-    -- Earliest local hour to run; each routine fires at most once per local day.
-    earliest_hour INTEGER NOT NULL DEFAULT 8,
+    -- 5-field cron, evaluated in local time.
+    schedule TEXT NOT NULL DEFAULT '0 8 * * *',
     fresh_conversation INTEGER NOT NULL DEFAULT 0,
     enabled INTEGER NOT NULL DEFAULT 1,
     last_run_at TEXT,
@@ -138,4 +141,49 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_todos_status ON todos(status, priority);
+
+  -- One row per model call. Local models cost nothing but still consume context,
+  -- so tokens and cost are tracked separately rather than inferred from each other.
+  CREATE TABLE IF NOT EXISTS usage_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL,
+    task_id INTEGER,
+    backend TEXT NOT NULL,
+    model TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_usage_agent ON usage_events(agent_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_events(created_at);
 `);
+
+// ---- Migrations --------------------------------------------------------------
+// CREATE TABLE IF NOT EXISTS never alters an existing table, so columns added
+// after a database was first created have to be applied explicitly.
+
+function columns(table: string): string[] {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  return rows.map((r) => r.name);
+}
+
+function addColumn(table: string, column: string, definition: string) {
+  if (columns(table).includes(column)) return;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
+addColumn("agents", "auto_approve", `TEXT NOT NULL DEFAULT '[]'`);
+addColumn("routines", "schedule", `TEXT NOT NULL DEFAULT '0 8 * * *'`);
+
+// Routines used to run at "the first tick at or after this local hour"; carry
+// that intent over to the equivalent daily cron before the column disappears.
+if (columns("routines").includes("earliest_hour")) {
+  db.exec(`
+    UPDATE routines
+    SET schedule = '0 ' || CAST(earliest_hour AS TEXT) || ' * * *'
+    WHERE schedule = '0 8 * * *' AND earliest_hour IS NOT NULL
+  `);
+  db.exec(`ALTER TABLE routines DROP COLUMN earliest_hour`);
+}

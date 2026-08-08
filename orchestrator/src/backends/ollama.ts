@@ -64,6 +64,8 @@ export const ollamaBackend: ModelBackend = {
         content: string;
         tool_calls?: { function: { name: string; arguments: Record<string, unknown> } }[];
       };
+      prompt_eval_count?: number;
+      eval_count?: number;
     };
 
     const toolCalls: ToolCall[] = (data.message.tool_calls ?? []).map((tc, i) => ({
@@ -72,6 +74,13 @@ export const ollamaBackend: ModelBackend = {
       arguments: tc.function.arguments,
     }));
 
-    return { content: data.message.content || null, toolCalls };
+    return {
+      content: data.message.content || null,
+      toolCalls,
+      usage: {
+        inputTokens: data.prompt_eval_count ?? 0,
+        outputTokens: data.eval_count ?? 0,
+      },
+    };
   },
 };

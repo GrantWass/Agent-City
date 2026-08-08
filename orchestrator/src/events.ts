@@ -34,7 +34,8 @@ export type AgentEvent =
   // trying to reconcile a partial diff.
   | { type: "roster" }
   | { type: "todos" }
-  | { type: "routines" };
+  | { type: "routines" }
+  | { type: "usage"; agentId: string };
 
 export const bus = new EventEmitter();
 

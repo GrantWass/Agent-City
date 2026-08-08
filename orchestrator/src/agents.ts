@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { db } from "./db.js";
-import { getBackend, type BackendId, type ChatMessage } from "./backends/index.js";
+import {
+  getBackend,
+  type BackendId,
+  type ChatMessage,
+  type ChatResult,
+} from "./backends/index.js";
 import { emitEvent } from "./events.js";
 import { isDestructive, requestApproval } from "./approvals.js";
 import {
@@ -29,6 +34,7 @@ import {
 } from "./roster.js";
 import { callTodoTool, TODO_TOOL_NAMES, TODO_TOOLS } from "./todos.js";
 import { allocateBudget, estimateTokens } from "./tokenizer.js";
+import { recordUsage } from "./usage.js";
 
 fs.mkdirSync(MCP_SERVERS_DIR, { recursive: true });
 
@@ -74,6 +80,14 @@ function messageImportance(content: string, role: string): number {
   if (content.includes("decided") || content.includes("decision")) return 3;
   if (role === "assistant" && content.length > 200) return 2;
   return 1;
+}
+
+/**
+ * Destructive tools pause for the user unless this agent has been told to trust
+ * that specific tool. Exported so the rule is testable on its own.
+ */
+export function needsApproval(agent: Pick<AgentDef, "autoApprove">, toolName: string): boolean {
+  return isDestructive(toolName) && !agent.autoApprove.includes(toolName);
 }
 
 function approvalReason(toolName: string, args: Record<string, unknown>): string {
@@ -411,10 +425,11 @@ export function runTask(
   agentId: string,
   taskText: string,
   callChain: string[] = [],
-  conversationId?: number
+  conversationId?: number,
+  taskId?: number
 ): Promise<string> {
   const previous = taskQueues.get(agentId) ?? Promise.resolve();
-  const next = previous.then(() => execTask(agentId, taskText, callChain, conversationId));
+  const next = previous.then(() => execTask(agentId, taskText, callChain, conversationId, taskId));
   taskQueues.set(agentId, next.catch(() => {}));
   return next;
 }
@@ -442,7 +457,7 @@ export function submitTask(agentId: string, taskText: string, opts: SubmitOption
     .run(agentId, conversationId, taskText);
   const taskId = Number(row.lastInsertRowid);
 
-  runTask(agentId, taskText, [], opts.conversationId)
+  runTask(agentId, taskText, [], opts.conversationId, taskId)
     .then((result) => {
       db.prepare(
         `UPDATE tasks SET status = 'done', result = ?, finished_at = datetime('now') WHERE id = ?`
@@ -479,7 +494,8 @@ async function execTask(
   agentId: string,
   taskText: string,
   callChain: string[],
-  conversationOverride?: number
+  conversationOverride?: number,
+  taskId?: number
 ): Promise<string> {
   const agent = getAgent(agentId);
   if (!agent) throw new Error(`Unknown agent: ${agentId}`);
@@ -500,12 +516,23 @@ async function execTask(
         hasCapability(agent, "toolsmith") && !previousSession
           ? toolsmithPreamble(agentId) + taskText
           : taskText;
-      const { result, sessionId } = await runClaudeCode(
+      const { result, sessionId, usage } = await runClaudeCode(
         prompt,
         workspace,
         previousSession ?? undefined
       );
       if (sessionId) setClaudeSessionId(conversationId, sessionId);
+      if (usage) {
+        recordUsage({
+          agentId,
+          taskId,
+          backend: "claude-code",
+          model: agent.model || "claude-code",
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          costUsd: usage.costUsd,
+        });
+      }
       const finalResult = hasCapability(agent, "directives")
         ? await applyDirectives(result, agentId)
         : result;
@@ -535,14 +562,33 @@ async function execTask(
       systemPrompt: string,
       toolSpecsArg?: { name: string; description: string; parameters: Record<string, unknown> }[]
     ) => {
+      const track = (result: ChatResult) => {
+        if (result.usage) {
+          recordUsage({
+            agentId,
+            taskId,
+            backend: activeBackend,
+            model: activeModel,
+            inputTokens: result.usage.inputTokens,
+            outputTokens: result.usage.outputTokens,
+            costUsd: result.usage.costUsd,
+          });
+        }
+        return result;
+      };
+
       try {
-        return await getBackend(activeBackend).chat(messages, systemPrompt, activeModel, toolSpecsArg);
+        return track(
+          await getBackend(activeBackend).chat(messages, systemPrompt, activeModel, toolSpecsArg)
+        );
       } catch (err) {
         if (activeBackend === "ollama" || !isFallbackWorthy(err)) throw err;
         activeBackend = "ollama";
         activeModel = FALLBACK_MODEL;
         emitEvent({ type: "tool_call", agentId, tool: "offline-fallback", detail: FALLBACK_MODEL });
-        return await getBackend(activeBackend).chat(messages, systemPrompt, activeModel, toolSpecsArg);
+        return track(
+          await getBackend(activeBackend).chat(messages, systemPrompt, activeModel, toolSpecsArg)
+        );
       }
     };
 
@@ -620,7 +666,7 @@ async function execTask(
           output = await testMcpTool(String(call.arguments.filename));
         } else if (call.name === "register_mcp_tool") {
           output = registerMcpTool(String(call.arguments.filename), String(call.arguments.agentId));
-        } else if (isDestructive(call.name)) {
+        } else if (needsApproval(agent, call.name)) {
           setAgentStatus(agentId, "waiting");
           const approved = await requestApproval(
             agentId,

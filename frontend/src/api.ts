@@ -37,6 +37,7 @@ export interface Agent {
   workspaceDir: string | null;
   mcpServerSpecs: McpServerSpec[];
   capabilities: string[];
+  autoApprove: string[];
   enabled: boolean;
   sortOrder: number;
   status: AgentStatus;
@@ -56,6 +57,60 @@ export const updateAgent = (id: string, patch: AgentInput) =>
 
 export const deleteAgent = (id: string) =>
   request<{ ok: true }>(`/agents/${id}`, { method: "DELETE" });
+
+export const fetchDefaultAgentIds = () => request<string[]>("/agents/defaults");
+
+export const resetAgentPrompt = (id: string) =>
+  request<Agent>(`/agents/${id}/reset-prompt`, { method: "POST" });
+
+export const restoreDefaultAgents = () =>
+  request<{ restored: string[] }>("/agents/restore-defaults", { method: "POST" });
+
+export const addAutoApprove = (id: string, tool: string, approvalId?: number) =>
+  request<Agent>(`/agents/${id}/auto-approve`, {
+    method: "POST",
+    body: body({ tool, approvalId }),
+  });
+
+// ---- Config validation -------------------------------------------------------
+
+export interface ServerCheck {
+  ok: boolean;
+  tools: string[];
+  message: string;
+}
+
+export interface PathCheck {
+  ok: boolean;
+  exists: boolean;
+  isDirectory: boolean;
+  writable: boolean;
+  message: string;
+}
+
+export const testMcpServer = (spec: McpServerSpec) =>
+  request<ServerCheck>("/validate/mcp-server", { method: "POST", body: body({ spec }) });
+
+export const testPath = (path: string, expect: "dir" | "file" = "dir") =>
+  request<PathCheck>("/validate/path", { method: "POST", body: body({ path, expect }) });
+
+// ---- Usage -------------------------------------------------------------------
+
+export interface UsageSummary {
+  days: number;
+  totals: { calls: number; inputTokens: number; outputTokens: number; costUsd: number };
+  byAgent: {
+    agent_id: string;
+    calls: number;
+    input_tokens: number;
+    output_tokens: number;
+    cost_usd: number;
+  }[];
+  byModel: { model: string; backend: string; calls: number; cost_usd: number; tokens: number }[];
+  daily: { day: string; cost_usd: number; tokens: number }[];
+}
+
+export const fetchUsage = (days = 30) => request<UsageSummary>(`/usage?days=${days}`);
 
 /** Model suggestions per backend; free text is still allowed in the config form. */
 export const BACKEND_MODELS: Record<string, string[]> = {
@@ -147,7 +202,8 @@ export interface Routine {
   agent_id: string;
   title: string;
   prompt: string;
-  earliest_hour: number;
+  schedule: string;
+  scheduleText: string;
   fresh_conversation: number;
   enabled: number;
   last_run_at: string | null;
@@ -160,7 +216,7 @@ export interface RoutineInput {
   agentId?: string;
   title?: string;
   prompt?: string;
-  earliestHour?: number;
+  schedule?: string;
   freshConversation?: boolean;
   enabled?: boolean;
 }
@@ -178,6 +234,18 @@ export const deleteRoutine = (id: string) =>
 
 export const runRoutine = (id: string) =>
   request<{ taskId: number }>(`/routines/${id}/run`, { method: "POST" });
+
+export interface CronPreset {
+  label: string;
+  value: string;
+}
+
+export const fetchCronPresets = () => request<CronPreset[]>("/cron/presets");
+
+export const describeCron = (expr: string) =>
+  request<{ valid: boolean; description: string }>(
+    `/cron/describe?expr=${encodeURIComponent(expr)}`
+  );
 
 // ---- Approvals ---------------------------------------------------------------
 
@@ -217,6 +285,7 @@ export type AgentEvent =
   | { type: "roster" }
   | { type: "todos" }
   | { type: "routines" }
+  | { type: "usage"; agentId: string }
   | {
       type: "approval_requested";
       id: number;

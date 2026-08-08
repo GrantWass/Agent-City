@@ -4,17 +4,19 @@ import { ConversationView } from "./ConversationView";
 import { AgentConfigPanel } from "./AgentConfigPanel";
 import { TodoPanel } from "./TodoPanel";
 import { RoutinePanel } from "./RoutinePanel";
+import { UsagePanel } from "./UsagePanel";
 import { ActivityLog } from "./ActivityLog";
 import { ApprovalTray } from "./ApprovalTray";
 import { useAgents } from "./useAgents";
 import "./App.css";
 
-type Tab = "config" | "todos" | "routines" | "activity";
+type Tab = "config" | "todos" | "routines" | "usage" | "activity";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "config", label: "Config" },
   { id: "todos", label: "Todos" },
   { id: "routines", label: "Routines" },
+  { id: "usage", label: "Usage" },
   { id: "activity", label: "Activity" },
 ];
 
@@ -109,11 +111,12 @@ function App() {
           )}
           {tab === "todos" && <TodoPanel agents={agents} onEvent={onEvent} />}
           {tab === "routines" && <RoutinePanel agents={agents} onEvent={onEvent} />}
+          {tab === "usage" && <UsagePanel agents={agents} onEvent={onEvent} />}
           {tab === "activity" && <ActivityLog agents={agents} onEvent={onEvent} />}
         </div>
       </aside>
 
-      <ApprovalTray agents={agents} onEvent={onEvent} />
+      <ApprovalTray agents={agents} onEvent={onEvent} onRosterChange={refresh} />
     </div>
   );
 }

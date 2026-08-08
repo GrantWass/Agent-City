@@ -5,6 +5,7 @@ import {
   listPendingApprovals,
   requestApproval,
 } from "../src/approvals.js";
+import { needsApproval } from "../src/agents.js";
 
 describe("isDestructive", () => {
   it("flags mutating filesystem tools", () => {
@@ -41,5 +42,25 @@ describe("approval flow", () => {
 
   it("rejects decisions for unknown or already-decided approvals", () => {
     expect(decideApproval(99999, true)).toBe(false);
+  });
+});
+
+describe("needsApproval", () => {
+  it("pauses on destructive tools by default", () => {
+    const agent = { autoApprove: [] };
+    expect(needsApproval(agent, "write_file")).toBe(true);
+    expect(needsApproval(agent, "delete_thing")).toBe(true);
+  });
+
+  it("never pauses on read-only tools", () => {
+    expect(needsApproval({ autoApprove: [] }, "read_file")).toBe(false);
+    expect(needsApproval({ autoApprove: [] }, "list_courses")).toBe(false);
+  });
+
+  it("skips the prompt for tools the agent is trusted with", () => {
+    const agent = { autoApprove: ["write_file"] };
+    expect(needsApproval(agent, "write_file")).toBe(false);
+    // Trust is per-tool, not blanket.
+    expect(needsApproval(agent, "delete_file")).toBe(true);
   });
 });

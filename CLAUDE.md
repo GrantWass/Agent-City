@@ -28,8 +28,17 @@ npx tsc -b --noEmit                      # in frontend/
   toolsmith flow (`REGISTER_TOOL:` / `TODO:` directives).
 - `orchestrator/src/todos.ts` — the shared backlog plus the built-in
   `list_todos` / `add_todo` / `complete_todo` tools agents call.
-- `orchestrator/src/routines.ts` — DB-backed daily schedules, once per local
-  day, one-shot retry on failure, last-run status recorded per routine.
+- `orchestrator/src/routines.ts` — DB-backed schedules driven by cron
+  expressions, one-shot retry on failure, last-run status per routine. `isDue`
+  compares the last matching cron slot against `last_run_at`, so a run missed
+  while the machine was asleep still fires.
+- `orchestrator/src/cron.ts` — 5-field cron parser/matcher plus `previousMatch`
+  and a plain-language `describeCron` for the UI. No dependency.
+- `orchestrator/src/usage.ts` — per-call token and cost accounting. Backends
+  report real usage (Ollama eval counts, DeepSeek `usage`, the Claude Code CLI's
+  `total_cost_usd`); unknown models are recorded as free rather than guessed at.
+- `orchestrator/src/validate.ts` — config-time checks: start an MCP server and
+  list its tools, or stat a workspace directory.
 - `orchestrator/src/conversations.ts` — conversations, rolling summaries, FTS5
   recall, agent-to-agent side-channels.
 - `orchestrator/src/backends/` — ollama (num_ctx 16384), deepseek, claude-code
@@ -46,6 +55,11 @@ npx tsc -b --noEmit                      # in frontend/
   (reading the DB for analysis is fine — SQLite at `orchestrator/data/agents.sqlite`).
 - New per-agent behavior belongs behind a capability flag in `roster.ts`, never
   behind a hardcoded agent id. If you write `agentId === "..."`, reconsider.
+- Schema changes need a migration in `db.ts`: `CREATE TABLE IF NOT EXISTS` will
+  not alter an existing table, so a new column is invisible until you add it
+  explicitly with `addColumn`.
+- Never put a `<button>` inside a `<label>` — the label proxies the click and the
+  button never fires.
 - Verify before finishing: typecheck what you touched; run the orchestrator test
   suite for orchestrator changes. For user-facing behavior, drive the real app
   (curl the API, Playwright screenshots) rather than trusting types — CORS,

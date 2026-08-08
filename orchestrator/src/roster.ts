@@ -29,6 +29,8 @@ export interface AgentDef {
   workspaceDir: string | null;
   mcpServerSpecs: McpServerSpec[];
   capabilities: Capability[];
+  /** Tool names this agent may run without an approval prompt. */
+  autoApprove: string[];
   enabled: boolean;
   sortOrder: number;
   status: string;
@@ -44,6 +46,7 @@ interface AgentRow {
   workspace_dir: string | null;
   mcp_servers: string;
   capabilities: string;
+  auto_approve: string;
   enabled: number;
   sort_order: number;
   status: string;
@@ -71,6 +74,7 @@ function toDef(row: AgentRow): AgentDef {
     capabilities: parseJsonArray<string>(row.capabilities).filter((c): c is Capability =>
       (CAPABILITIES as readonly string[]).includes(c)
     ),
+    autoApprove: parseJsonArray<string>(row.auto_approve).map(String),
     enabled: row.enabled === 1,
     sortOrder: row.sort_order,
     status: row.status,
@@ -115,6 +119,7 @@ export interface AgentInput {
   workspaceDir?: string | null;
   mcpServerSpecs?: McpServerSpec[];
   capabilities?: string[];
+  autoApprove?: string[];
   enabled?: boolean;
   sortOrder?: number;
 }
@@ -133,9 +138,9 @@ export function createAgent(input: AgentInput): AgentDef {
   db.prepare(
     `INSERT INTO agents
        (id, name, role, system_prompt, model_backend, model, workspace_dir,
-        mcp_servers, capabilities, enabled, sort_order)
+        mcp_servers, capabilities, auto_approve, enabled, sort_order)
      VALUES (@id, @name, @role, @systemPrompt, @modelBackend, @model, @workspaceDir,
-             @mcpServers, @capabilities, @enabled, @sortOrder)`
+             @mcpServers, @capabilities, @autoApprove, @enabled, @sortOrder)`
   ).run({
     id,
     name: input.name?.trim() || id,
@@ -146,6 +151,7 @@ export function createAgent(input: AgentInput): AgentDef {
     workspaceDir: input.workspaceDir ?? null,
     mcpServers: JSON.stringify(input.mcpServerSpecs ?? []),
     capabilities: JSON.stringify(input.capabilities ?? []),
+    autoApprove: JSON.stringify(input.autoApprove ?? []),
     enabled: input.enabled === false ? 0 : 1,
     sortOrder: input.sortOrder ?? maxOrder + 1,
   });
@@ -164,6 +170,7 @@ const UPDATABLE: Record<string, (v: unknown) => unknown> = {
   workspaceDir: (v) => (v === null || v === "" ? null : String(v)),
   mcpServerSpecs: (v) => JSON.stringify(v ?? []),
   capabilities: (v) => JSON.stringify(v ?? []),
+  autoApprove: (v) => JSON.stringify(v ?? []),
   enabled: (v) => (v ? 1 : 0),
   sortOrder: (v) => Number(v),
 };
@@ -177,6 +184,7 @@ const COLUMN: Record<string, string> = {
   workspaceDir: "workspace_dir",
   mcpServerSpecs: "mcp_servers",
   capabilities: "capabilities",
+  autoApprove: "auto_approve",
   enabled: "enabled",
   sortOrder: "sort_order",
 };
@@ -216,6 +224,15 @@ export function deleteAgent(id: string): boolean {
   db.prepare(`UPDATE todos SET assigned_agent_id = NULL WHERE assigned_agent_id = ?`).run(id);
   emitEvent({ type: "roster" });
   return true;
+}
+
+/** Adds a tool to an agent's auto-approve list. Idempotent. */
+export function addAutoApprove(id: string, tool: string): AgentDef | undefined {
+  const agent = getAgent(id);
+  const name = tool?.trim();
+  if (!agent || !name) return undefined;
+  if (agent.autoApprove.includes(name)) return agent;
+  return updateAgent(id, { autoApprove: [...agent.autoApprove, name] });
 }
 
 export function setAgentStatus(agentId: string, status: string) {
@@ -299,7 +316,7 @@ const DEFAULT_ROUTINES = [
     id: "morning-checkin",
     agent_id: "orchestrator",
     title: "Morning check-in",
-    earliest_hour: 8,
+    schedule: "0 8 * * *",
     fresh_conversation: 0,
     prompt:
       "Do the morning rounds: ask each other agent (one ask_agent each) whether " +
@@ -311,7 +328,7 @@ const DEFAULT_ROUTINES = [
     id: "coursework-sweep",
     agent_id: "coursework",
     title: "Daily assignment sweep",
-    earliest_hour: 7,
+    schedule: "0 7 * * *",
     fresh_conversation: 0,
     prompt:
       "Check get_upcoming_assignments and get_missing_submissions. Summarize anything " +
@@ -321,6 +338,49 @@ const DEFAULT_ROUTINES = [
   },
 ];
 
+/** The shipped definition of a default agent, for reset/restore. */
+export function defaultAgentFor(id: string): AgentInput | undefined {
+  return DEFAULT_AGENTS.find((a) => a.id === id);
+}
+
+export function defaultAgentIds(): string[] {
+  return DEFAULT_AGENTS.map((a) => a.id!);
+}
+
+/**
+ * Restores an agent's shipped system prompt and role. Everything the user chose
+ * for themselves — model, tools, capabilities — is deliberately left alone.
+ */
+export function resetAgentPrompt(id: string): AgentDef | undefined {
+  const preset = defaultAgentFor(id);
+  if (!preset || !getAgent(id)) return undefined;
+  return updateAgent(id, { systemPrompt: preset.systemPrompt, role: preset.role });
+}
+
+/** Recreates any default agents that were deleted. Existing ones are untouched. */
+export function restoreDefaultAgents(): string[] {
+  const restored: string[] = [];
+  for (const [i, preset] of DEFAULT_AGENTS.entries()) {
+    if (getAgent(preset.id!)) continue;
+    createAgent({ ...preset, sortOrder: i });
+    restored.push(preset.id!);
+  }
+  for (const routine of DEFAULT_ROUTINES) {
+    const exists = db.prepare(`SELECT id FROM routines WHERE id = ?`).get(routine.id);
+    if (exists || !getAgent(routine.agent_id)) continue;
+    insertDefaultRoutine(routine);
+  }
+  if (restored.length) emitEvent({ type: "roster" });
+  return restored;
+}
+
+function insertDefaultRoutine(routine: (typeof DEFAULT_ROUTINES)[number]) {
+  db.prepare(
+    `INSERT INTO routines (id, agent_id, title, prompt, schedule, fresh_conversation)
+     VALUES (@id, @agent_id, @title, @prompt, @schedule, @fresh_conversation)`
+  ).run(routine);
+}
+
 /** Populates an empty database once. Never overwrites an existing roster. */
 export function seedDefaults() {
   const count = (db.prepare(`SELECT count(*) AS n FROM agents`).get() as { n: number }).n;
@@ -329,10 +389,5 @@ export function seedDefaults() {
   for (const [i, agent] of DEFAULT_AGENTS.entries()) {
     createAgent({ ...agent, sortOrder: i });
   }
-  for (const routine of DEFAULT_ROUTINES) {
-    db.prepare(
-      `INSERT INTO routines (id, agent_id, title, prompt, earliest_hour, fresh_conversation)
-       VALUES (@id, @agent_id, @title, @prompt, @earliest_hour, @fresh_conversation)`
-    ).run(routine);
-  }
+  for (const routine of DEFAULT_ROUTINES) insertDefaultRoutine(routine);
 }

@@ -6,10 +6,14 @@ import { db } from "./db.js";
 import { getTask, restoreToolRegistrations, submitTask } from "./agents.js";
 import {
   CAPABILITIES,
+  addAutoApprove,
   createAgent,
   deleteAgent,
+  defaultAgentIds,
   getAgent,
   listAgents,
+  resetAgentPrompt,
+  restoreDefaultAgents,
   seedDefaults,
   updateAgent,
   type AgentInput,
@@ -20,6 +24,7 @@ import {
   getRoutine,
   listRoutines,
   runRoutine,
+  scheduleDescription,
   startRoutines,
   updateRoutine,
   type RoutineInput,
@@ -33,6 +38,10 @@ import {
   type TodoInput,
 } from "./todos.js";
 import { BACKENDS } from "./backends/index.js";
+import { CRON_PRESETS, describeCron, isValidCron } from "./cron.js";
+import { summarizeUsage } from "./usage.js";
+import { checkMcpServer, checkPath } from "./validate.js";
+import type { McpServerSpec } from "./mcp.js";
 import { bus, type AgentEvent } from "./events.js";
 import { decideApproval, getDeniedApprovals, listPendingApprovals } from "./approvals.js";
 import {
@@ -176,6 +185,18 @@ app.get<{ Params: { agentId: string } }>("/agents/:agentId/denials", async (req)
   return getDeniedApprovals(req.params.agentId);
 });
 
+// "Always allow": trust this tool for this agent from now on. Decides the
+// pending request too, so one click both approves and stops future prompts.
+app.post<{ Params: { id: string }; Body: { tool: string; approvalId?: number } }>(
+  "/agents/:id/auto-approve",
+  async (req, reply) => {
+    const agent = addAutoApprove(req.params.id, req.body?.tool ?? "");
+    if (!agent) return reply.code(404).send({ error: "No such agent, or no tool given" });
+    if (typeof req.body?.approvalId === "number") decideApproval(req.body.approvalId, true);
+    return agent;
+  }
+);
+
 // ---- Todos -------------------------------------------------------------------
 
 app.get<{ Querystring: { status?: string } }>("/todos", async (req) => {
@@ -205,7 +226,16 @@ app.post("/todos/clear-completed", async () => ({ removed: clearCompleted() }));
 
 // ---- Routines ----------------------------------------------------------------
 
-app.get("/routines", async () => listRoutines());
+app.get("/routines", async () =>
+  listRoutines().map((r) => ({ ...r, scheduleText: scheduleDescription(r) }))
+);
+
+app.get("/cron/presets", async () => CRON_PRESETS);
+
+app.get<{ Querystring: { expr?: string } }>("/cron/describe", async (req) => {
+  const expr = req.query.expr ?? "";
+  return { valid: isValidCron(expr), description: describeCron(expr) };
+});
 
 app.post<{ Body: RoutineInput }>("/routines", async (req, reply) => {
   try {
@@ -239,6 +269,45 @@ app.post<{ Params: { id: string } }>("/routines/:id/run", async (req, reply) => 
     return reply.code(400).send({ error: (err as Error).message });
   }
 });
+
+// ---- Usage -------------------------------------------------------------------
+
+app.get<{ Querystring: { days?: string } }>("/usage", async (req) => {
+  return summarizeUsage(Number(req.query.days ?? 30));
+});
+
+// ---- Config validation -------------------------------------------------------
+
+app.post<{ Body: { spec: McpServerSpec } }>("/validate/mcp-server", async (req, reply) => {
+  const spec = req.body?.spec;
+  if (!spec) return reply.code(400).send({ error: "Missing 'spec' in body" });
+  return checkMcpServer(spec);
+});
+
+app.post<{ Body: { path: string; expect?: "dir" | "file" } }>(
+  "/validate/path",
+  async (req, reply) => {
+    const target = req.body?.path;
+    if (typeof target !== "string") {
+      return reply.code(400).send({ error: "Missing 'path' string in body" });
+    }
+    return checkPath(target, req.body.expect === "file" ? "file" : "dir");
+  }
+);
+
+// ---- Defaults ----------------------------------------------------------------
+
+app.get("/agents/defaults", async () => defaultAgentIds());
+
+app.post<{ Params: { id: string } }>("/agents/:id/reset-prompt", async (req, reply) => {
+  const agent = resetAgentPrompt(req.params.id);
+  if (!agent) {
+    return reply.code(404).send({ error: "No such agent, or it has no shipped default" });
+  }
+  return agent;
+});
+
+app.post("/agents/restore-defaults", async () => ({ restored: restoreDefaultAgents() }));
 
 // ---- Live events -------------------------------------------------------------
 

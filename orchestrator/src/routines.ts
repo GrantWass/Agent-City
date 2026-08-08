@@ -4,14 +4,15 @@ import { createConversation, getA2AConversationId } from "./conversations.js";
 import { emitEvent } from "./events.js";
 import { notify } from "./notify.js";
 import { getAgent } from "./roster.js";
+import { describeCron, isValidCron, parseCron, previousMatch } from "./cron.js";
 
 export interface Routine {
   id: string;
   agent_id: string;
   title: string;
   prompt: string;
-  /** Earliest local hour to run; each routine fires at most once per local day. */
-  earliest_hour: number;
+  /** 5-field cron, evaluated in local time. */
+  schedule: string;
   fresh_conversation: number;
   enabled: number;
   last_run_at: string | null;
@@ -22,7 +23,7 @@ export interface Routine {
 
 export function listRoutines(): Routine[] {
   return db
-    .prepare(`SELECT * FROM routines ORDER BY earliest_hour, id`)
+    .prepare(`SELECT * FROM routines ORDER BY id`)
     .all() as Routine[];
 }
 
@@ -37,14 +38,16 @@ export interface RoutineInput {
   agentId?: string;
   title?: string;
   prompt?: string;
-  earliestHour?: number;
+  schedule?: string;
   freshConversation?: boolean;
   enabled?: boolean;
 }
 
-function clampHour(value: unknown): number {
-  const n = Number(value);
-  return Number.isFinite(n) ? Math.min(23, Math.max(0, Math.round(n))) : 8;
+function validSchedule(value: unknown, fallback = "0 8 * * *"): string {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw) return fallback;
+  if (!isValidCron(raw)) throw new Error(`Invalid cron expression: '${raw}'`);
+  return raw;
 }
 
 export function createRoutine(input: RoutineInput): Routine {
@@ -59,14 +62,14 @@ export function createRoutine(input: RoutineInput): Routine {
   if (!input.prompt?.trim()) throw new Error("Routine prompt is required");
 
   db.prepare(
-    `INSERT INTO routines (id, agent_id, title, prompt, earliest_hour, fresh_conversation, enabled)
-     VALUES (@id, @agentId, @title, @prompt, @earliestHour, @freshConversation, @enabled)`
+    `INSERT INTO routines (id, agent_id, title, prompt, schedule, fresh_conversation, enabled)
+     VALUES (@id, @agentId, @title, @prompt, @schedule, @freshConversation, @enabled)`
   ).run({
     id,
     agentId: input.agentId,
     title: input.title?.trim() || id,
     prompt: input.prompt.trim(),
-    earliestHour: clampHour(input.earliestHour),
+    schedule: validSchedule(input.schedule),
     freshConversation: input.freshConversation ? 1 : 0,
     enabled: input.enabled === false ? 0 : 1,
   });
@@ -93,9 +96,9 @@ export function updateRoutine(id: string, patch: RoutineInput): Routine | undefi
     sets.push("prompt = ?");
     values.push(String(patch.prompt));
   }
-  if (patch.earliestHour !== undefined) {
-    sets.push("earliest_hour = ?");
-    values.push(clampHour(patch.earliestHour));
+  if (patch.schedule !== undefined) {
+    sets.push("schedule = ?");
+    values.push(validSchedule(patch.schedule));
   }
   if (patch.freshConversation !== undefined) {
     sets.push("fresh_conversation = ?");
@@ -120,19 +123,38 @@ export function deleteRoutine(id: string): boolean {
   return true;
 }
 
-/** A routine's marker prefixes its task text so "did it already run today?" is a query. */
+/** A routine's marker prefixes its task text, so runs are identifiable in history. */
 function marker(routine: Routine): string {
   return `[${routine.title}]`;
 }
 
-function ranToday(routine: Routine): boolean {
-  const row = db
-    .prepare(
-      `SELECT count(*) AS n FROM tasks
-       WHERE agent_id = ? AND text LIKE ? AND date(created_at, 'localtime') = date('now', 'localtime')`
-    )
-    .get(routine.agent_id, `${marker(routine)}%`) as { n: number };
-  return row.n > 0;
+/** Human-readable schedule for the API and UI. */
+export function scheduleDescription(routine: Routine): string {
+  return describeCron(routine.schedule);
+}
+
+/**
+ * True when a scheduled slot has passed that the routine hasn't run since. This
+ * is what makes runs survive downtime: an 08:00 routine on a machine that was
+ * asleep until 09:00 still fires, because 08:00 is after its last run.
+ */
+export function isDue(routine: Routine, now = new Date()): boolean {
+  let fields;
+  try {
+    fields = parseCron(routine.schedule);
+  } catch {
+    return false;
+  }
+
+  const slot = previousMatch(fields, now);
+  if (!slot) return false;
+
+  if (!routine.last_run_at) return true;
+  // Timestamps are stored as UTC via datetime('now'); normalize before comparing.
+  const lastRun = new Date(
+    routine.last_run_at.includes("T") ? routine.last_run_at : `${routine.last_run_at}Z`
+  );
+  return slot.getTime() > lastRun.getTime();
 }
 
 const RETRY_DELAY_MS = 10 * 60 * 1000;
@@ -151,10 +173,20 @@ export function runRoutine(routine: Routine, retryContext?: string): number {
     ? `${body}\n\n[Note: today's earlier attempt failed with: ${retryContext}. Diagnose if relevant.]`
     : body;
 
+  // Stamp last_run_at up front: the scheduler ticks every minute, and a routine
+  // that takes longer than that would otherwise be started again while running.
+  db.prepare(
+    `UPDATE routines SET last_run_at = datetime('now'), last_status = 'running', last_result = NULL
+     WHERE id = ?`
+  ).run(routine.id);
+  emitEvent({ type: "routines" });
+
   const recordRun = (status: string, result: string) => {
-    db.prepare(
-      `UPDATE routines SET last_run_at = datetime('now'), last_status = ?, last_result = ? WHERE id = ?`
-    ).run(status, result.slice(0, 2000), routine.id);
+    db.prepare(`UPDATE routines SET last_status = ?, last_result = ? WHERE id = ?`).run(
+      status,
+      result.slice(0, 2000),
+      routine.id
+    );
     emitEvent({ type: "routines" });
   };
 
@@ -183,16 +215,16 @@ export function runRoutine(routine: Routine, retryContext?: string): number {
   });
 }
 
-/** Checks every 30 minutes; each routine runs once per local day, at or after its hour. */
+/** Ticks every minute and runs whatever cron slot has come due since the last run. */
 export function startRoutines(log: (msg: string) => void) {
   const tick = () => {
-    const hour = new Date().getHours();
+    const now = new Date();
     for (const routine of listRoutines()) {
       if (!routine.enabled) continue;
       const agent = getAgent(routine.agent_id);
       if (!agent?.enabled) continue;
-      if (hour < routine.earliest_hour || ranToday(routine)) continue;
-      log(`starting routine ${routine.id}`);
+      if (!isDue(routine, now)) continue;
+      log(`starting routine ${routine.id} (${routine.schedule})`);
       try {
         runRoutine(routine);
       } catch (err) {
@@ -200,6 +232,7 @@ export function startRoutines(log: (msg: string) => void) {
       }
     }
   };
-  setTimeout(tick, 60 * 1000);
-  setInterval(tick, 30 * 60 * 1000);
+  // A short delay lets the process finish booting before the first sweep.
+  setTimeout(tick, 15 * 1000);
+  setInterval(tick, 60 * 1000);
 }

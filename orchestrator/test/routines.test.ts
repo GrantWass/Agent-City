@@ -1,0 +1,97 @@
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { db } from "../src/db.js";
+import { createRoutine, isDue, updateRoutine, type Routine } from "../src/routines.js";
+import { createAgent } from "../src/roster.js";
+
+beforeAll(() => {
+  createAgent({ id: "runner", name: "Runner" });
+});
+
+beforeEach(() => {
+  db.prepare(`DELETE FROM routines`).run();
+});
+
+/** Builds a routine row directly so tests can control last_run_at precisely. */
+function routine(overrides: Partial<Routine> = {}): Routine {
+  return {
+    id: "r",
+    agent_id: "runner",
+    title: "R",
+    prompt: "do it",
+    schedule: "0 8 * * *",
+    fresh_conversation: 0,
+    enabled: 1,
+    last_run_at: null,
+    last_status: null,
+    last_result: null,
+    created_at: "",
+    ...overrides,
+  };
+}
+
+/** last_run_at is stored as a UTC 'YYYY-MM-DD HH:MM:SS' string. */
+function utcStamp(d: Date): string {
+  return d.toISOString().replace("T", " ").slice(0, 19);
+}
+
+const at = (y: number, mo: number, d: number, h: number, mi: number) =>
+  new Date(y, mo - 1, d, h, mi, 0, 0);
+
+describe("isDue", () => {
+  it("is due when it has never run and a slot has passed", () => {
+    expect(isDue(routine(), at(2026, 3, 10, 9, 0))).toBe(true);
+  });
+
+  it("is not due again within the same slot", () => {
+    const justRan = utcStamp(at(2026, 3, 10, 8, 0));
+    expect(isDue(routine({ last_run_at: justRan }), at(2026, 3, 10, 8, 30))).toBe(false);
+  });
+
+  it("becomes due again at the next day's slot", () => {
+    const ranYesterday = utcStamp(at(2026, 3, 9, 8, 0));
+    expect(isDue(routine({ last_run_at: ranYesterday }), at(2026, 3, 10, 8, 0))).toBe(true);
+  });
+
+  it("catches up a slot missed while the process was down", () => {
+    // Last ran yesterday morning; today's 08:00 passed while asleep.
+    const ranYesterday = utcStamp(at(2026, 3, 9, 8, 0));
+    expect(isDue(routine({ last_run_at: ranYesterday }), at(2026, 3, 10, 11, 30))).toBe(true);
+  });
+
+  it("is not due before the first slot of the day when it already ran", () => {
+    const ranToday = utcStamp(at(2026, 3, 10, 8, 0));
+    expect(isDue(routine({ last_run_at: ranToday }), at(2026, 3, 10, 23, 59))).toBe(false);
+  });
+
+  it("handles hourly schedules", () => {
+    const r = routine({ schedule: "0 * * * *", last_run_at: utcStamp(at(2026, 3, 10, 9, 0)) });
+    expect(isDue(r, at(2026, 3, 10, 9, 30))).toBe(false);
+    expect(isDue(r, at(2026, 3, 10, 10, 0))).toBe(true);
+  });
+
+  it("is never due for an unparseable schedule", () => {
+    expect(isDue(routine({ schedule: "not a cron" }), at(2026, 3, 10, 9, 0))).toBe(false);
+  });
+});
+
+describe("routine validation", () => {
+  it("rejects an invalid cron on create and update", () => {
+    expect(() =>
+      createRoutine({ id: "bad", agentId: "runner", title: "Bad", prompt: "x", schedule: "99 * * * *" })
+    ).toThrow(/Invalid cron/);
+
+    createRoutine({ id: "good", agentId: "runner", title: "Good", prompt: "x", schedule: "0 6 * * *" });
+    expect(() => updateRoutine("good", { schedule: "* * * *" })).toThrow(/Invalid cron/);
+  });
+
+  it("defaults to a daily schedule when none is given", () => {
+    const r = createRoutine({ id: "d", agentId: "runner", title: "D", prompt: "x" });
+    expect(r.schedule).toBe("0 8 * * *");
+  });
+
+  it("rejects routines for unknown agents", () => {
+    expect(() => createRoutine({ id: "z", agentId: "ghost", title: "Z", prompt: "x" })).toThrow(
+      /Unknown agent/
+    );
+  });
+});

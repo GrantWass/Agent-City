@@ -2,11 +2,14 @@ import { useCallback, useEffect, useState } from "react";
 import {
   createRoutine,
   deleteRoutine,
+  describeCron,
+  fetchCronPresets,
   fetchRoutines,
   runRoutine,
   updateRoutine,
   type Agent,
   type AgentEvent,
+  type CronPreset,
   type Routine,
 } from "./api";
 
@@ -74,13 +77,17 @@ export function RoutinePanel({ agents, onEvent }: Props) {
                 <span className="routine-title">{routine.title}</span>
               </label>
               <span className={`tag ${routine.last_status === "error" ? "danger" : ""}`}>
-                {routine.last_status === "error" ? "failed" : relativeTime(routine.last_run_at)}
+                {routine.last_status === "error"
+                  ? "failed"
+                  : routine.last_status === "running"
+                    ? "running…"
+                    : relativeTime(routine.last_run_at)}
               </span>
             </div>
 
             <div className="routine-sub muted small">
-              {agents.find((a) => a.id === routine.agent_id)?.name ?? routine.agent_id} · daily from{" "}
-              {String(routine.earliest_hour).padStart(2, "0")}:00
+              {agents.find((a) => a.id === routine.agent_id)?.name ?? routine.agent_id} ·{" "}
+              {routine.scheduleText}
             </div>
 
             {isEditing ? (
@@ -166,7 +173,7 @@ interface FormProps {
     agentId: string;
     title: string;
     prompt: string;
-    earliestHour: number;
+    schedule: string;
     freshConversation: boolean;
   }) => void;
 }
@@ -175,10 +182,30 @@ function RoutineForm({ agents, initial, requireId, onCancel, onSubmit }: FormPro
   const [title, setTitle] = useState(initial?.title ?? "");
   const [agentId, setAgentId] = useState(initial?.agent_id ?? agents[0]?.id ?? "");
   const [prompt, setPrompt] = useState(initial?.prompt ?? "");
-  const [hour, setHour] = useState(initial?.earliest_hour ?? 8);
+  const [schedule, setSchedule] = useState(initial?.schedule ?? "0 8 * * *");
   const [fresh, setFresh] = useState(!!initial?.fresh_conversation);
+  const [presets, setPresets] = useState<CronPreset[]>([]);
+  const [cronInfo, setCronInfo] = useState<{ valid: boolean; description: string } | null>(null);
 
-  const valid = title.trim() && prompt.trim() && agentId;
+  useEffect(() => {
+    fetchCronPresets().then(setPresets).catch(console.error);
+  }, []);
+
+  // The server owns cron semantics, so ask it rather than reimplementing them here.
+  useEffect(() => {
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      describeCron(schedule)
+        .then((info) => !cancelled && setCronInfo(info))
+        .catch(() => !cancelled && setCronInfo(null));
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [schedule]);
+
+  const valid = title.trim() && prompt.trim() && agentId && cronInfo?.valid !== false;
 
   return (
     <form
@@ -194,7 +221,7 @@ function RoutineForm({ agents, initial, requireId, onCancel, onSubmit }: FormPro
           agentId,
           title: title.trim(),
           prompt: prompt.trim(),
-          earliestHour: hour,
+          schedule: schedule.trim(),
           freshConversation: fresh,
         });
       }}
@@ -214,17 +241,36 @@ function RoutineForm({ agents, initial, requireId, onCancel, onSubmit }: FormPro
             ))}
           </select>
         </label>
-        <label>
-          From hour
-          <input
-            type="number"
-            min={0}
-            max={23}
-            value={hour}
-            onChange={(e) => setHour(Number(e.target.value))}
-          />
-        </label>
       </div>
+      <label>
+        Schedule
+        <div className="row">
+          <select
+            className="grow"
+            value={presets.some((p) => p.value === schedule) ? schedule : ""}
+            onChange={(e) => e.target.value && setSchedule(e.target.value)}
+          >
+            <option value="">Custom…</option>
+            {presets.map((p) => (
+              <option key={p.value} value={p.value}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+          <input
+            className="grow mono"
+            value={schedule}
+            onChange={(e) => setSchedule(e.target.value)}
+            placeholder="0 8 * * *"
+            spellCheck={false}
+          />
+        </div>
+        {cronInfo && (
+          <span className={`check-result ${cronInfo.valid ? "ok" : "bad"}`}>
+            {cronInfo.valid ? "✓" : "✕"} {cronInfo.description}
+          </span>
+        )}
+      </label>
       <label>
         Prompt
         <textarea rows={5} value={prompt} onChange={(e) => setPrompt(e.target.value)} />

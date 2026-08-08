@@ -5,6 +5,8 @@ const CLAUDE_TIMEOUT_MS = 10 * 60 * 1000;
 export interface ClaudeCodeResult {
   result: string;
   sessionId: string;
+  /** The CLI reports real spend for the whole run; no local estimate needed. */
+  usage?: { inputTokens: number; outputTokens: number; costUsd: number };
 }
 
 /**
@@ -60,8 +62,31 @@ export function runClaudeCode(
         return reject(new Error(`claude exited with code ${code}: ${detail}`));
       }
       try {
-        const data = JSON.parse(stdout) as { result?: string; session_id?: string };
-        resolve({ result: data.result ?? "", sessionId: data.session_id ?? "" });
+        const data = JSON.parse(stdout) as {
+          result?: string;
+          session_id?: string;
+          total_cost_usd?: number;
+          usage?: {
+            input_tokens?: number;
+            output_tokens?: number;
+            cache_read_input_tokens?: number;
+            cache_creation_input_tokens?: number;
+          };
+        };
+        const u = data.usage;
+        resolve({
+          result: data.result ?? "",
+          sessionId: data.session_id ?? "",
+          usage: {
+            // Cached reads still occupy the context window, so count them as input.
+            inputTokens:
+              (u?.input_tokens ?? 0) +
+              (u?.cache_read_input_tokens ?? 0) +
+              (u?.cache_creation_input_tokens ?? 0),
+            outputTokens: u?.output_tokens ?? 0,
+            costUsd: data.total_cost_usd ?? 0,
+          },
+        });
       } catch {
         reject(new Error(`Could not parse claude output: ${stdout.slice(0, 500)}`));
       }

@@ -16,9 +16,19 @@ it is editable from the UI. Nothing about an agent lives in code.
   MCP servers, and capability flags. Add, disable, or delete agents here.
 - **Todos** — one shared backlog. Agents read and write it through built-in
   tools, so "what's outstanding?" has a single answer.
-- **Routines** — daily scheduled prompts per agent, with last-run status and a
-  "run now" button.
+- **Routines** — scheduled prompts per agent on a cron expression (presets or
+  free text, validated live), with last-run status and a "run now" button. A run
+  missed while the machine was off still fires once it comes back.
+- **Usage** — token and cost accounting per agent, model, and day. Numbers come
+  from the backends themselves, so local models read as free and cloud spend is
+  actual rather than estimated.
 - **Approvals** — destructive tool calls pause until you approve or deny them.
+  "Always allow" trusts that one tool for that one agent from then on.
+
+Config validates before it bites: **Test connection** actually starts an MCP
+server and lists its tools, and **Check** stats a workspace directory. Edited a
+default agent's prompt into a corner? **Reset to default** restores the shipped
+one, and **Restore defaults** recreates default agents you deleted.
 
 ## Default agents
 

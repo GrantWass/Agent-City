@@ -69,6 +69,7 @@ export const deepseekBackend: ModelBackend = {
           tool_calls?: { id: string; function: { name: string; arguments: string } }[];
         };
       }[];
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
     };
 
     const message = data.choices[0].message;
@@ -78,6 +79,13 @@ export const deepseekBackend: ModelBackend = {
       arguments: JSON.parse(tc.function.arguments || "{}"),
     }));
 
-    return { content: message.content, toolCalls };
+    return {
+      content: message.content,
+      toolCalls,
+      usage: {
+        inputTokens: data.usage?.prompt_tokens ?? 0,
+        outputTokens: data.usage?.completion_tokens ?? 0,
+      },
+    };
   },
 };

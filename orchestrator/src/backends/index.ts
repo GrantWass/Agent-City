@@ -15,4 +15,4 @@ export function getBackend(id: BackendId): ModelBackend {
   return backend;
 }
 
-export type { ChatMessage, ModelBackend } from "./types.js";
+export type { ChatMessage, ChatResult, ModelBackend, TokenUsage } from "./types.js";

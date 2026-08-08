@@ -1,9 +1,17 @@
 import { useEffect, useState } from "react";
-import { decideApproval, fetchApprovals, type Agent, type AgentEvent, type PendingApproval } from "./api";
+import {
+  addAutoApprove,
+  decideApproval,
+  fetchApprovals,
+  type Agent,
+  type AgentEvent,
+  type PendingApproval,
+} from "./api";
 
 interface Props {
   agents: Agent[];
   onEvent: (listener: (event: AgentEvent) => void) => () => void;
+  onRosterChange: () => void;
 }
 
 function age(createdAt: string): string {
@@ -14,8 +22,20 @@ function age(createdAt: string): string {
   return `${Math.floor(seconds / 3600)}h ago`;
 }
 
-export function ApprovalTray({ agents, onEvent }: Props) {
+export function ApprovalTray({ agents, onEvent, onRosterChange }: Props) {
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
+  const [error, setError] = useState("");
+
+  // Approve this call and stop asking about this tool for this agent.
+  async function alwaysAllow(a: PendingApproval) {
+    try {
+      await addAutoApprove(a.agent_id, a.tool_name, a.id);
+      setApprovals((prev) => prev.filter((x) => x.id !== a.id));
+      onRosterChange();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
 
   useEffect(() => {
     fetchApprovals().then(setApprovals).catch(console.error);
@@ -47,6 +67,7 @@ export function ApprovalTray({ agents, onEvent }: Props) {
 
   return (
     <div className="approval-tray">
+      {error && <p className="error">{error}</p>}
       {approvals.map((a) => {
         let args: string;
         try {
@@ -71,6 +92,13 @@ export function ApprovalTray({ agents, onEvent }: Props) {
               <button onClick={() => decideApproval(a.id, true)}>Approve</button>
               <button className="ghost danger" onClick={() => decideApproval(a.id, false)}>
                 Deny
+              </button>
+              <button
+                className="ghost small"
+                onClick={() => alwaysAllow(a)}
+                title={`Stop asking about ${a.tool_name} for this agent`}
+              >
+                Always allow
               </button>
             </div>
           </div>
