@@ -1,6 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import { disconnectServer, listTools, resolveServer, type McpServerSpec } from "./mcp.js";
+import {
+  disconnectServer,
+  listTools,
+  resolveServer,
+  DEFAULT_CDP_ENDPOINT,
+  type McpServerSpec,
+} from "./mcp.js";
 
 export interface PathCheck {
   ok: boolean;
@@ -80,6 +86,23 @@ export async function checkMcpServer(spec: McpServerSpec): Promise<ServerCheck> 
   }
   if (spec.kind === "command" && !spec.command?.trim()) {
     return { ok: false, tools: [], message: "No command given" };
+  }
+  // The browser server connects to Chrome lazily, so it starts and lists tools
+  // happily even when nothing is listening — a green check here would be a lie.
+  if (spec.kind === "browser") {
+    const endpoint = spec.cdpEndpoint || DEFAULT_CDP_ENDPOINT;
+    try {
+      const res = await fetch(`${endpoint.replace(/\/$/, "")}/json/version`, {
+        signal: AbortSignal.timeout(3000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    } catch {
+      return {
+        ok: false,
+        tools: [],
+        message: `No Chrome listening at ${endpoint}. Start it with 'npm run chrome --workspace orchestrator'.`,
+      };
+    }
   }
 
   // Probe under a scratch id so a healthy live connection isn't recycled.
