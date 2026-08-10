@@ -104,7 +104,15 @@ export type McpServerSpec =
   | { id: string; kind: "command"; command: string; args?: string[]; onlyTools?: string[] }
   | { id: string; kind: "browser"; cdpEndpoint?: string; onlyTools?: string[] };
 
-/** Where the user's Chrome exposes the DevTools Protocol (see scripts/chrome-debug.sh). */
+/**
+ * NOT ATTACHED TO ANY AGENT BY DEFAULT. Browser control is supported but off:
+ * it needs Chrome already running (so unattended routines fail without it), a
+ * snapshot costs ~9k tokens, and browser_click bypasses the approval tray. Prefer
+ * an API or CLI; attach the `browser` spec kind deliberately when a site has no
+ * API and you need an authenticated session.
+ *
+ * Where the user's Chrome exposes the DevTools Protocol (see scripts/chrome-debug.sh).
+ */
 export const DEFAULT_CDP_ENDPOINT = process.env.BROWSER_CDP_URL ?? "http://localhost:9222";
 
 /**

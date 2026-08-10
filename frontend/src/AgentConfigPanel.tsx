@@ -319,7 +319,7 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
                   <option value="node">node</option>
                   <option value="filesystem">filesystem</option>
                   <option value="command">command</option>
-                  <option value="browser">browser</option>
+                  <option value="browser">browser (not in use)</option>
                 </select>
                 <button
                   className="ghost danger"
@@ -358,10 +358,10 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
                     placeholder="http://localhost:9222 (your Chrome's debug port)"
                   />
                   <small className="muted">
-                    Drives the Chrome you launch with{" "}
-                    <code>npm run chrome --workspace orchestrator</code>, inheriting its
-                    logins. Snapshots cost thousands of tokens — best on claude-code or
-                    DeepSeek agents, not small local models.
+                    Not used by default. Needs Chrome already running via{" "}
+                    <code>npm run chrome --workspace orchestrator</code>, so unattended
+                    routines fail without it; a snapshot costs ~9k tokens, and clicks
+                    skip the approval tray. Prefer an API or CLI where one exists.
                   </small>
                 </>
               )}

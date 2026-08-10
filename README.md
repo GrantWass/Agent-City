@@ -45,32 +45,46 @@ Seeded on first run into an empty database, then yours to change:
 
 Categories are free text — rename them, or add your own, in an agent's config.
 
-## Web and browser access
+## Web access
 
-Two tiers, because a browser snapshot costs ~9k tokens and qwen3:8b only has 16k:
+The default posture is **APIs and CLIs first**. Agents read the web, but nothing
+drives a browser unless you turn it on.
 
-- **Light (`web.js`)** — `fetch_url` and `search_web`, roughly 300 tokens a call
-  and no API key needed (DuckDuckGo by default; set `BRAVE_API_KEY` or
-  `TAVILY_API_KEY` to upgrade). Attached to the local-model agents.
-- **Real browser** — the `browser` MCP server kind runs
-  [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp) against **your
-  own Chrome** over the DevTools Protocol, so agents act inside sessions you are
-  already logged into and no credentials are stored here. Attached to the
-  claude-code agents.
+- **Local-model agents** get `web.js`: `fetch_url` and `search_web`, roughly 300
+  tokens a call, no API key needed (DuckDuckGo by default; set `BRAVE_API_KEY` or
+  `TAVILY_API_KEY` to upgrade).
+- **claude-code agents** get the CLI's own `WebFetch` and `WebSearch`.
+- When a service matters, the durable move is to have the Coder write an MCP
+  server against its API — cheaper, testable, and it survives redesigns.
 
-Start the browser first:
+### Browser control (supported, not in use)
+
+The `browser` MCP server kind runs
+[`@playwright/mcp`](https://github.com/microsoft/playwright-mcp) against **your
+own Chrome** over the DevTools Protocol, so an agent acts inside sessions you are
+already logged into and no credentials are stored here.
+
+It ships switched off, deliberately:
+
+- Chrome has to already be running, so unattended routines fail without it.
+- One `browser_snapshot` costs ~9k tokens (vs ~300 for `fetch_url`).
+- `browser_click` does not match the destructive-tool pattern, so it **bypasses
+  the approval tray** and can act in your name without asking.
+- Page structure changes break silently in a way APIs do not.
+
+Turn it on for a specific agent when a site has no API and you need an
+authenticated session — ideally an agent you invoke by hand, not one on a cron.
+Add a `browser` server in that agent's config, then:
 
 ```sh
-npm run chrome --workspace orchestrator      # dedicated profile, port 9222
+npm run chrome --workspace orchestrator             # dedicated profile, port 9222
 npm run chrome --workspace orchestrator -- --main   # your real profile (quit Chrome first)
 ```
 
 The dedicated profile is the default: Chrome will not enable remote debugging on
 a profile that is already running, and pointing an agent at your primary session
-is a bigger blast radius than most tasks need. Log into what the agents need once
+is a bigger blast radius than most tasks need. Log into what the agent needs once
 in that profile — it persists.
-
-claude-code agents additionally have the CLI's own `WebFetch`/`WebSearch`.
 
 ## Capabilities
 

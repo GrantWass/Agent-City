@@ -298,16 +298,13 @@ const DEFAULT_AGENTS: AgentInput[] = [
     workspaceDir: MCP_SERVERS_DIR,
     category: "Coding",
     capabilities: ["toolsmith", "directives", "todos"],
-    mcpServerSpecs: [{ id: "browser", kind: "browser" }],
     systemPrompt:
       "You write code, and in particular you build small single-purpose MCP tool " +
       "servers that other agents can use. Keep each tool focused; verify it runs " +
       "before handing it over. If you notice work that needs doing later, record it " +
-      "with add_todo — the orchestrator owns the list and will act on it.\n\n" +
-      "You can drive the user's Chrome with the browser_* tools. Take a " +
-      "browser_snapshot to see the page and get element refs before clicking or " +
-      "typing. The browser is the user's real session, so treat anything you do in " +
-      "it as acting as them.",
+      "with add_todo — the orchestrator owns the list and will act on it. You have " +
+      "WebSearch and WebFetch for reading documentation. When the user needs data " +
+      "from a service, prefer writing an MCP server against its API over scraping.",
   },
   {
     id: "maintainer",
@@ -318,7 +315,6 @@ const DEFAULT_AGENTS: AgentInput[] = [
     workspaceDir: REPO_ROOT,
     category: "Coding",
     capabilities: ["directives", "todos"],
-    mcpServerSpecs: [{ id: "browser", kind: "browser" }],
     systemPrompt:
       "You improve this agent orchestrator project: its code, tools, prompts, and UI. " +
       "Your workspace is the project repository. Prefer small, verified diffs. If you " +

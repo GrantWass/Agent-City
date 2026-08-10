@@ -47,7 +47,8 @@ npx tsc -b --noEmit                      # in frontend/
   (headless `claude -p`, sessions resumed per conversation).
 - `orchestrator/src/mcp.ts` — MCP client. `McpServerSpec` is the serializable,
   UI-editable form; `onlyTools` allowlists keep tool specs small. The `browser`
-  kind resolves to `@playwright/mcp` pointed at the user's own Chrome over CDP.
+  kind resolves to `@playwright/mcp` pointed at the user's own Chrome over CDP —
+  supported but attached to no agent by default; prefer an API or CLI.
 - `orchestrator/integrations/` — `canvas.js`, and `web.js` (keyless `fetch_url` /
   `search_web`, ~300 tokens a call) for agents too small for a real browser.
 - `frontend/src/` — `AgentSidebar` (grouped by the agent's free-text
