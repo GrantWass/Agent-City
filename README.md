@@ -45,6 +45,33 @@ Seeded on first run into an empty database, then yours to change:
 
 Categories are free text — rename them, or add your own, in an agent's config.
 
+## Web and browser access
+
+Two tiers, because a browser snapshot costs ~9k tokens and qwen3:8b only has 16k:
+
+- **Light (`web.js`)** — `fetch_url` and `search_web`, roughly 300 tokens a call
+  and no API key needed (DuckDuckGo by default; set `BRAVE_API_KEY` or
+  `TAVILY_API_KEY` to upgrade). Attached to the local-model agents.
+- **Real browser** — the `browser` MCP server kind runs
+  [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp) against **your
+  own Chrome** over the DevTools Protocol, so agents act inside sessions you are
+  already logged into and no credentials are stored here. Attached to the
+  claude-code agents.
+
+Start the browser first:
+
+```sh
+npm run chrome --workspace orchestrator      # dedicated profile, port 9222
+npm run chrome --workspace orchestrator -- --main   # your real profile (quit Chrome first)
+```
+
+The dedicated profile is the default: Chrome will not enable remote debugging on
+a profile that is already running, and pointing an agent at your primary session
+is a bigger blast radius than most tasks need. Log into what the agents need once
+in that profile — it persists.
+
+claude-code agents additionally have the CLI's own `WebFetch`/`WebSearch`.
+
 ## Capabilities
 
 Capability flags gate the built-in tools an agent is offered, so behavior is a
@@ -81,6 +108,8 @@ Optional environment (`orchestrator/.env`):
 | `DEEPSEEK_API_KEY` | Enables the DeepSeek backend |
 | `CANVAS_API_TOKEN`, `CANVAS_BASE_URL` | Canvas integration for the Coursework agent |
 | `NTFY_TOPIC` | Push notifications for routine results and approvals |
+| `BRAVE_API_KEY` / `TAVILY_API_KEY` | Better web search than the keyless default |
+| `BROWSER_CDP_URL` | Where Chrome exposes DevTools (default `http://localhost:9222`) |
 | `ROUTINES_DISABLED` | Set to skip scheduled routines (useful in development) |
 | `AGENT_DB` | Override the SQLite path (tests use `:memory:`) |
 

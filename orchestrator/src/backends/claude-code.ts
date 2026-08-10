@@ -15,14 +15,23 @@ export interface ClaudeCodeResult {
  * bash, search), scoped to `cwd`. Passing a previous sessionId resumes that
  * session so the conversation keeps its memory.
  */
+export interface ClaudeCodeOptions {
+  sessionId?: string;
+  /** MCP servers to expose to the CLI, keyed by server name. */
+  mcpServers?: Record<string, { command: string; args: string[] }>;
+}
+
 export function runClaudeCode(
   prompt: string,
   cwd: string,
-  sessionId?: string
+  options: ClaudeCodeOptions = {}
 ): Promise<ClaudeCodeResult> {
-  // acceptEdits auto-approves file edits; Bash is additionally allowlisted so the
-  // agent can run/test what it writes. Its reach is the workspace cwd by convention,
-  // but Bash is not hard-sandboxed — keep Builder tasks scoped accordingly.
+  // --allowedTools is an allowlist, not an addition: listing only Bash silently
+  // stripped the CLI's built-in WebFetch/WebSearch. acceptEdits auto-approves file
+  // edits; Bash is not hard-sandboxed, so keep task scope in mind.
+  const allowed = ["Bash", "WebFetch", "WebSearch"];
+
+  const { sessionId, mcpServers } = options;
   const args = [
     "-p",
     prompt,
@@ -30,9 +39,15 @@ export function runClaudeCode(
     "json",
     "--permission-mode",
     "acceptEdits",
-    "--allowedTools",
-    "Bash",
   ];
+
+  if (mcpServers && Object.keys(mcpServers).length) {
+    args.push("--mcp-config", JSON.stringify({ mcpServers }));
+    // MCP tools need explicit allowlisting under their namespaced names.
+    for (const name of Object.keys(mcpServers)) allowed.push(`mcp__${name}`);
+  }
+
+  args.push("--allowedTools", ...allowed);
   if (sessionId) args.push("--resume", sessionId);
 
   return new Promise((resolve, reject) => {

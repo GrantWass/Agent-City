@@ -518,11 +518,15 @@ async function execTask(
         hasCapability(agent, "toolsmith") && !previousSession
           ? toolsmithPreamble(agentId) + taskText
           : taskText;
-      const { result, sessionId, usage } = await runClaudeCode(
-        prompt,
-        workspace,
-        previousSession ?? undefined
+      // Attached MCP servers used to be silently dropped on this path: the CLI
+      // brings its own tools, so agentServers() was never consulted.
+      const mcpServers = Object.fromEntries(
+        agentServers(agent).map((s) => [s.id, { command: s.command, args: s.args }])
       );
+      const { result, sessionId, usage } = await runClaudeCode(prompt, workspace, {
+        sessionId: previousSession ?? undefined,
+        mcpServers,
+      });
       if (sessionId) setClaudeSessionId(conversationId, sessionId);
       if (usage) {
         recordUsage({

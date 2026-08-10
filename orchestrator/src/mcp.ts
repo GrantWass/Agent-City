@@ -101,7 +101,29 @@ export function nodeServer(id: string, scriptPath: string): McpServerConfig {
 export type McpServerSpec =
   | { id: string; kind: "filesystem"; dir: string; onlyTools?: string[] }
   | { id: string; kind: "node"; script: string }
-  | { id: string; kind: "command"; command: string; args?: string[]; onlyTools?: string[] };
+  | { id: string; kind: "command"; command: string; args?: string[]; onlyTools?: string[] }
+  | { id: string; kind: "browser"; cdpEndpoint?: string; onlyTools?: string[] };
+
+/** Where the user's Chrome exposes the DevTools Protocol (see scripts/chrome-debug.sh). */
+export const DEFAULT_CDP_ENDPOINT = process.env.BROWSER_CDP_URL ?? "http://localhost:9222";
+
+/**
+ * The subset of @playwright/mcp's 24 tools worth offering by default. The full set
+ * costs ~4.6k tokens of spec; this is ~1.5k, which matters because the spec is
+ * resent every turn. Notably excludes browser_evaluate and browser_run_code_unsafe,
+ * which execute arbitrary JS in a logged-in session.
+ */
+export const BROWSER_CORE_TOOLS = [
+  "browser_navigate",
+  "browser_navigate_back",
+  "browser_snapshot",
+  "browser_click",
+  "browser_type",
+  "browser_fill_form",
+  "browser_select_option",
+  "browser_tabs",
+  "browser_wait_for",
+];
 
 export function resolveServer(spec: McpServerSpec): McpServerConfig {
   switch (spec.kind) {
@@ -117,6 +139,21 @@ export function resolveServer(spec: McpServerSpec): McpServerConfig {
         command: spec.command,
         args: spec.args ?? [],
         onlyTools: spec.onlyTools,
+      };
+    case "browser":
+      // Attaches to the user's already-running Chrome rather than launching a
+      // clean one, so the agent inherits sessions the user is already logged into
+      // and no credentials need storing here.
+      return {
+        id: spec.id,
+        command: "npx",
+        args: [
+          "-y",
+          "@playwright/mcp@latest",
+          "--cdp-endpoint",
+          spec.cdpEndpoint || DEFAULT_CDP_ENDPOINT,
+        ],
+        onlyTools: spec.onlyTools?.length ? spec.onlyTools : BROWSER_CORE_TOOLS,
       };
   }
 }

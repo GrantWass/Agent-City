@@ -319,6 +319,7 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
                   <option value="node">node</option>
                   <option value="filesystem">filesystem</option>
                   <option value="command">command</option>
+                  <option value="browser">browser</option>
                 </select>
                 <button
                   className="ghost danger"
@@ -348,6 +349,21 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
                   onChange={(e) => updateServer(i, { dir: e.target.value })}
                   placeholder="Directory the agent may read/write"
                 />
+              )}
+              {spec.kind === "browser" && (
+                <>
+                  <input
+                    value={spec.cdpEndpoint ?? ""}
+                    onChange={(e) => updateServer(i, { cdpEndpoint: e.target.value })}
+                    placeholder="http://localhost:9222 (your Chrome's debug port)"
+                  />
+                  <small className="muted">
+                    Drives the Chrome you launch with{" "}
+                    <code>npm run chrome --workspace orchestrator</code>, inheriting its
+                    logins. Snapshots cost thousands of tokens — best on claude-code or
+                    DeepSeek agents, not small local models.
+                  </small>
+                </>
               )}
               {spec.kind === "command" && (
                 <div className="row">

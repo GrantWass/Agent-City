@@ -25,7 +25,8 @@ export type AgentStatus = "idle" | "working" | "waiting" | "error";
 export type McpServerSpec =
   | { id: string; kind: "filesystem"; dir: string; onlyTools?: string[] }
   | { id: string; kind: "node"; script: string }
-  | { id: string; kind: "command"; command: string; args?: string[]; onlyTools?: string[] };
+  | { id: string; kind: "command"; command: string; args?: string[]; onlyTools?: string[] }
+  | { id: string; kind: "browser"; cdpEndpoint?: string; onlyTools?: string[] };
 
 export interface Agent {
   id: string;

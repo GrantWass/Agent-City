@@ -46,7 +46,10 @@ npx tsc -b --noEmit                      # in frontend/
 - `orchestrator/src/backends/` — ollama (num_ctx 16384), deepseek, claude-code
   (headless `claude -p`, sessions resumed per conversation).
 - `orchestrator/src/mcp.ts` — MCP client. `McpServerSpec` is the serializable,
-  UI-editable form; `onlyTools` allowlists keep tool specs small.
+  UI-editable form; `onlyTools` allowlists keep tool specs small. The `browser`
+  kind resolves to `@playwright/mcp` pointed at the user's own Chrome over CDP.
+- `orchestrator/integrations/` — `canvas.js`, and `web.js` (keyless `fetch_url` /
+  `search_web`, ~300 tokens a call) for agents too small for a real browser.
 - `frontend/src/` — `AgentSidebar` (grouped by the agent's free-text
   `category`), `ConversationView`, `AgentConfigPanel`, `TodoPanel`,
   `RoutinePanel`, `UsagePanel`, `ActivityLog`, `ApprovalTray`.
@@ -68,7 +71,11 @@ npx tsc -b --noEmit                      # in frontend/
   (curl the API, Playwright screenshots) rather than trusting types — CORS,
   preflight, and form wiring bugs are invisible to `tsc`.
 - Context discipline is a core design value: the local model is small (qwen3:8b),
-  so keep system prompts lean and tool lists allowlisted.
+  so keep system prompts lean and tool lists allowlisted. Concretely: a full
+  `browser_snapshot` is ~9k tokens and the 24 Playwright tool specs ~4.6k, so the
+  browser belongs on claude-code/DeepSeek agents and `web.js` on local ones.
+- Claude Code's `--allowedTools` is an allowlist, not an addition — omitting
+  WebFetch/WebSearch silently removes them.
 - Commit style: imperative summary.
 
 ## Ideas backlog
