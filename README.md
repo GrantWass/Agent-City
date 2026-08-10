@@ -13,8 +13,10 @@ it is editable from the UI. Nothing about an agent lives in code.
   the tool an agent is currently running.
 - **Conversations** — per-agent threads with a context meter, so you can see how
   much of the history budget a thread is using before it starts summarizing.
-- **Config** — name, role, system prompt, backend + model, workspace directory,
-  MCP servers, and capability flags. Add, disable, or delete agents here.
+- **Config** — name, role, category, system prompt, model, workspace directory,
+  and tools. One model list covers Claude Code, DeepSeek and whatever you have
+  pulled in Ollama; picking one sets its backend for you. Add, disable, or delete
+  agents here.
 - **Todos** — one shared backlog. Any agent can record an item it runs into;
   only the owner (the Orchestrator by default) completes and assigns them, so
   work gets captured widely but driven from one place.
@@ -86,15 +88,18 @@ a profile that is already running, and pointing an agent at your primary session
 is a bigger blast radius than most tasks need. Log into what the agent needs once
 in that profile — it persists.
 
-## Capabilities
+## Tools
 
-Capability flags gate the built-in tools an agent is offered, so behavior is a
-checkbox rather than a hardcoded agent id:
+An agent's Tools section has two halves. **Built-in** tools are checkboxes, so
+behavior is configuration rather than a hardcoded agent id:
 
-- `todos` — can see the shared todo list and add items to it
-- `todos-owner` — can also complete and assign items; give this to one agent
-- `toolsmith` — can build MCP tool servers and attach them to other agents
-- `directives` — honors `REGISTER_TOOL:` / `TODO:` lines in claude-code replies
+- **Read & add todos** — see the shared list and put items on it
+- **Manage todos** — complete and assign items; best kept on a single agent
+- **Build new tools** — write tool servers and attach them to other agents
+- **Apply directives** — act on `REGISTER_TOOL:` / `TODO:` lines in its replies
+
+**Connected tools** are MCP servers (Canvas, web, filesystem, or anything the
+Coder writes), each with a Test connection button.
 
 ## Prerequisites
 
@@ -111,9 +116,11 @@ checkbox rather than a hardcoded agent id:
 
 ```sh
 npm install
-npm run dev --workspace orchestrator   # API on :3001
-npm run dev --workspace frontend       # UI on :5173
+npm run dev        # API on :3001 and UI on :5173, Ctrl-C stops both
 ```
+
+Then open <http://localhost:5173>. To run one side on its own, use `npm run
+dev:api` or `npm run dev:ui`.
 
 Optional environment (`orchestrator/.env`):
 

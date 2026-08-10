@@ -10,8 +10,8 @@ through the UI. Adding or reconfiguring an agent must never require a deploy.
 ## Commands
 
 ```sh
-npm run dev --workspace orchestrator     # API on :3001
-npm run dev --workspace frontend         # UI on :5173
+npm run dev                              # both: API on :3001, UI on :5173
+npm run dev:api / npm run dev:ui         # one at a time
 npm test --workspace orchestrator        # vitest, in-memory DB, fast
 npx tsc --noEmit                         # in orchestrator/
 npx tsc -b --noEmit                      # in frontend/
@@ -51,6 +51,10 @@ npx tsc -b --noEmit                      # in frontend/
   supported but attached to no agent by default; prefer an API or CLI.
 - `orchestrator/integrations/` — `canvas.js`, and `web.js` (keyless `fetch_url` /
   `search_web`, ~300 tokens a call) for agents too small for a real browser.
+- `orchestrator/src/models.ts` — one flat model list for the config picker;
+  Ollama entries come from a live `/api/tags` call so the UI shows what is
+  actually pulled. The backend is derived from the chosen model, never picked
+  separately in the UI.
 - `frontend/src/` — `AgentSidebar` (grouped by the agent's free-text
   `category`), `ConversationView`, `AgentConfigPanel`, `TodoPanel`,
   `RoutinePanel`, `UsagePanel`, `ActivityLog`, `ApprovalTray`.

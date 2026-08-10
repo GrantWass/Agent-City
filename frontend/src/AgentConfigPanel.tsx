@@ -1,17 +1,17 @@
 import { useEffect, useState } from "react";
 import {
-  BACKEND_MODELS,
   deleteAgent,
-  fetchBackends,
   fetchCapabilities,
   fetchCategories,
   fetchDefaultAgentIds,
+  fetchModels,
   resetAgentPrompt,
   testMcpServer,
   testPath,
   updateAgent,
   type Agent,
   type McpServerSpec,
+  type ModelChoice,
   type PathCheck,
   type ServerCheck,
 } from "./api";
@@ -23,18 +23,24 @@ interface Props {
   onDeleted: () => void;
 }
 
-const CAPABILITY_HELP: Record<string, string> = {
-  todos: "Can see the shared todo list and add items to it",
-  "todos-owner": "Can also complete and assign items — give this to one agent",
-  toolsmith: "Can build and attach MCP tools to other agents",
-  directives: "Honors REGISTER_TOOL:/TODO: lines in claude-code replies",
+const BUILT_IN_TOOLS: Record<string, { label: string; help: string }> = {
+  todos: { label: "Read & add todos", help: "See the shared list and put items on it" },
+  "todos-owner": {
+    label: "Manage todos",
+    help: "Complete and assign items — best kept on a single agent",
+  },
+  toolsmith: { label: "Build new tools", help: "Write tool servers and attach them to other agents" },
+  directives: {
+    label: "Apply directives",
+    help: "Act on REGISTER_TOOL: and TODO: lines in its own replies",
+  },
 };
 
 type Check = { state: "idle" | "testing" | "done"; ok?: boolean; message?: string };
 
 export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
   const [draft, setDraft] = useState<Agent | null>(agent);
-  const [backends, setBackends] = useState<string[]>([]);
+  const [models, setModels] = useState<ModelChoice[]>([]);
   const [capabilities, setCapabilities] = useState<string[]>([]);
   const [defaultIds, setDefaultIds] = useState<string[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
@@ -45,7 +51,7 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
   const [savedAt, setSavedAt] = useState(0);
 
   useEffect(() => {
-    fetchBackends().then(setBackends).catch(console.error);
+    fetchModels().then(setModels).catch(console.error);
     fetchCapabilities().then(setCapabilities).catch(console.error);
     fetchDefaultAgentIds().then(setDefaultIds).catch(console.error);
   }, []);
@@ -178,7 +184,10 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
     }
   }
 
-  const modelOptions = BACKEND_MODELS[draft.modelBackend] ?? [];
+  const currentModelId = `${draft.modelBackend}::${draft.model}`;
+  const modelGroups = [...new Map(models.map((m) => [m.group, [] as ModelChoice[]])).entries()].map(
+    ([group]) => [group, models.filter((m) => m.group === group)] as const
+  );
 
   return (
     <div className="config">
@@ -228,31 +237,35 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
         />
       </div>
 
-      <div className="row">
-        <label className="grow">
-          Backend
-          <select value={draft.modelBackend} onChange={(e) => set("modelBackend", e.target.value)}>
-            {backends.map((b) => (
-              <option key={b} value={b}>
-                {b}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="grow">
-          Model
-          <input
-            list={`models-${draft.id}`}
-            value={draft.model}
-            onChange={(e) => set("model", e.target.value)}
-          />
-          <datalist id={`models-${draft.id}`}>
-            {modelOptions.map((m) => (
-              <option key={m} value={m} />
-            ))}
-          </datalist>
-        </label>
-      </div>
+      <label>
+        Model
+        <select
+          value={currentModelId}
+          onChange={(e) => {
+            const choice = models.find((m) => m.id === e.target.value);
+            if (!choice) return;
+            setDraft((prev) =>
+              prev ? { ...prev, modelBackend: choice.backend, model: choice.model } : prev
+            );
+          }}
+        >
+          {/* An agent may point at a model that is no longer installed; keep it
+              selectable rather than silently snapping to something else. */}
+          {!models.some((m) => m.id === currentModelId) && (
+            <option value={currentModelId}>{draft.model || draft.modelBackend} (not available)</option>
+          )}
+          {modelGroups.map(([group, choices]) => (
+            <optgroup key={group} label={group}>
+              {choices.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                  {m.detail ? ` — ${m.detail}` : ""}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+      </label>
 
       <div className="field">
         <div className="label-row">
@@ -280,25 +293,30 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
       </div>
 
       <fieldset>
-        <legend>Capabilities</legend>
-        {capabilities.map((cap) => (
-          <label key={cap} className="check" title={CAPABILITY_HELP[cap]}>
-            <input
-              type="checkbox"
-              checked={draft.capabilities.includes(cap)}
-              onChange={() => toggleCapability(cap)}
-            />
-            <span>
-              {cap}
-              <small>{CAPABILITY_HELP[cap]}</small>
-            </span>
-          </label>
-        ))}
-      </fieldset>
+        <legend>Tools</legend>
+        {capabilities.map((cap) => {
+          const meta = BUILT_IN_TOOLS[cap] ?? { label: cap, help: "" };
+          return (
+            <label key={cap} className="check">
+              <input
+                type="checkbox"
+                checked={draft.capabilities.includes(cap)}
+                onChange={() => toggleCapability(cap)}
+              />
+              <span>
+                {meta.label}
+                <small>{meta.help}</small>
+              </span>
+            </label>
+          );
+        })}
 
-      <fieldset>
-        <legend>MCP servers</legend>
-        {draft.mcpServerSpecs.length === 0 && <p className="muted small">None attached.</p>}
+        <div className="tools-divider">
+          Connected tools
+          <small>External tool servers this agent can call</small>
+        </div>
+
+        {draft.mcpServerSpecs.length === 0 && <p className="muted small">None connected.</p>}
         {draft.mcpServerSpecs.map((spec, i) => {
           const check = serverChecks[i] ?? { state: "idle" };
           return (
@@ -402,7 +420,7 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
           );
         })}
         <button className="ghost" type="button" onClick={addServer}>
-          + Add server
+          + Connect a tool server
         </button>
       </fieldset>
 

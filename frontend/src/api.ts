@@ -115,12 +115,17 @@ export interface UsageSummary {
 
 export const fetchUsage = (days = 30) => request<UsageSummary>(`/usage?days=${days}`);
 
-/** Model suggestions per backend; free text is still allowed in the config form. */
-export const BACKEND_MODELS: Record<string, string[]> = {
-  ollama: ["qwen3:8b", "qwen2.5-coder:7b"],
-  deepseek: ["deepseek-chat", "deepseek-reasoner"],
-  "claude-code": ["claude-code"],
-};
+export interface ModelChoice {
+  /** "<backend>::<model>" — the value the picker round-trips. */
+  id: string;
+  backend: string;
+  model: string;
+  label: string;
+  group: string;
+  detail?: string;
+}
+
+export const fetchModels = () => request<ModelChoice[]>("/models");
 
 // ---- Conversations -----------------------------------------------------------
 
