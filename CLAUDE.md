@@ -95,6 +95,13 @@ npx tsc -b --noEmit                      # in frontend/
   preflight, and form wiring bugs are invisible to `tsc`.
 - A workspace directory grants file tools on every backend via `chatServers`;
   `workspaceTools` sizes the set to the model's context window.
+- Context is managed in three places, and they are easy to confuse. `tokenizer.ts`
+  estimates and grades; `buildContext` fills history newest-first, compressing by
+  age tier before measuring; the tool loop caps each result and prunes stale ones.
+  Pruning is triggered by *pressure*, never by age alone — clipping a result that
+  would have fit costs a correct answer, as an agent comparing four files proved.
+  Budget the fixed costs (system prompt, tool specs) by measuring them, not by
+  percentage: the guessed split had a 16k model pruning at 7k.
 - Context discipline is a core design value: the local model is small (qwen3:8b),
   so keep system prompts lean and tool lists allowlisted. Concretely: a full
   `browser_snapshot` is ~9k tokens and the 24 Playwright tool specs ~4.6k, so the

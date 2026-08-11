@@ -43,7 +43,14 @@ import {
   TODO_WRITE_TOOLS,
   type Todo,
 } from "./todos.js";
-import { allocateBudget, estimateTokens } from "./tokenizer.js";
+import {
+  allocateBudget,
+  classifyMessageAge,
+  compressToTier,
+  estimateTokens,
+  getModelConfig,
+  trimToTokenBudget,
+} from "./tokenizer.js";
 import { recordUsage } from "./usage.js";
 
 fs.mkdirSync(MCP_SERVERS_DIR, { recursive: true });
@@ -147,14 +154,20 @@ async function buildContext(
   const rows = getHistory(conversationId);
   const budget = allocateBudget(modelName).conversationHistory;
 
-  // Newest-first fill: keep whatever recent turns fit, summarize everything older.
+  // Newest-first fill, graded by age: recent turns verbatim, older ones clipped
+  // to their tier's cap before being measured. Without the grading a message one
+  // turn past the budget line is dropped whole however much of it would have fit.
   const workingMemory: ChatMessage[] = [];
   let tokensUsed = 0;
   for (let i = rows.length - 1; i >= 0; i--) {
     const msg = rows[i];
-    const tokens = estimateTokens(msg.content, modelName);
+    const tier = classifyMessageAge(i, rows.length);
+    const content = compressToTier(msg.content, tier, budget, modelName);
+    // Archived turns are left to the rolling summary and recall_history.
+    if (content === null) break;
+    const tokens = estimateTokens(content, modelName);
     if (tokensUsed + tokens > budget && workingMemory.length > 0) break;
-    workingMemory.unshift({ role: msg.role, content: msg.content });
+    workingMemory.unshift({ role: msg.role, content });
     tokensUsed += tokens;
   }
 
@@ -196,6 +209,68 @@ async function buildContext(
 }
 
 const MAX_TOOL_ROUNDS = 6;
+
+/**
+ * How many rounds of tool output stay verbatim. Everything a tool returns is
+ * re-sent on every subsequent round, so six rounds of a directory listing or a
+ * page fetch will bury the actual question — on a 16k local model it can fill
+ * the window outright. Older results collapse to a stub the model can still see
+ * it made the call, and re-run if it genuinely needs the detail again.
+ */
+const VERBATIM_TOOL_ROUNDS = 2;
+
+/**
+ * Says what was lost and how to get it back. A bare truncation mark leaves the
+ * model believing it read the whole thing — which is how an agent comparing four
+ * files confidently names the wrong one after the first was clipped.
+ */
+const STALE_TOOL_MARKER =
+  "\n…[this earlier tool result was shortened to make room. If your answer depends " +
+  "on its full contents, call the tool again rather than relying on what is left here.]";
+
+export interface PruneOptions {
+  /** Total tokens the request may occupy before anything is given up. */
+  ceiling: number;
+  /** What a clipped result is reduced to. */
+  cap: number;
+  modelName: string;
+}
+
+/**
+ * Clips stale tool results, oldest first, and only while the request is over its
+ * ceiling — pruning by age alone loses information that was still needed. An
+ * agent asked to compare four files answered wrong because the first file had
+ * been clipped by the time it reached the fourth, even though everything would
+ * have fit. Pressure is the trigger; age only decides what goes first.
+ */
+export function pruneToolResults(
+  conversation: ChatMessage[],
+  roundOf: Map<number, number>,
+  currentRound: number,
+  { ceiling, cap, modelName }: PruneOptions
+): ChatMessage[] {
+  let total = conversation.reduce((sum, m) => sum + estimateTokens(m.content, modelName), 0);
+  if (total <= ceiling) return conversation;
+
+  const stale = [...roundOf.entries()]
+    .filter(([, round]) => currentRound - round >= VERBATIM_TOOL_ROUNDS)
+    .sort((a, b) => a[1] - b[1]);
+  if (!stale.length) return conversation;
+
+  const pruned = [...conversation];
+  let changed = false;
+  for (const [index] of stale) {
+    if (total <= ceiling) break;
+    const message = pruned[index];
+    if (!message) continue;
+    const content = trimToTokenBudget(message.content, cap, modelName, STALE_TOOL_MARKER);
+    if (content === message.content) continue;
+    total -= estimateTokens(message.content, modelName) - estimateTokens(content, modelName);
+    pruned[index] = { ...message, content };
+    changed = true;
+  }
+  return changed ? pruned : conversation;
+}
 
 /** Short human-readable snippet of a tool call's arguments, for the activity log. */
 function summarizeArgs(args: Record<string, unknown>): string {
@@ -670,8 +745,40 @@ async function execTask(
     const conversation: ChatMessage[] = [...context.history];
     let finalText = "";
 
+    // Tool output is budgeted separately from history. A single result may use
+    // the whole retrieval allowance — reading one ordinary source file should not
+    // come back half-truncated — and accumulation is handled by ageing stale
+    // results out instead, which is the cheaper thing to lose.
+    const budgets = allocateBudget(activeModel);
+    const retrieval = budgets.retrievalResults;
+    const singleResultCap = Math.max(400, retrieval);
+    // Measure the fixed costs rather than assuming them: the system prompt and
+    // the tool specs are right here, and their real sizes vary hugely between a
+    // bare agent and one with a filesystem server attached. Budgeting them by
+    // percentage left a 16k model pruning at 7k, discarding tool output it had
+    // ample room for.
+    const fixedCost =
+      estimateTokens(systemWithSummary, activeModel) +
+      estimateTokens(JSON.stringify(toolSpecs), activeModel);
+    const pruneOptions = {
+      ceiling: Math.max(
+        1000,
+        Math.floor(getModelConfig(activeModel).contextWindow * 0.85) -
+          fixedCost -
+          budgets.workingSpace
+      ),
+      cap: Math.max(60, Math.floor(retrieval * 0.05)),
+      modelName: activeModel,
+    };
+    /** Conversation index of each tool result → the round that produced it. */
+    const toolResultRound = new Map<number, number>();
+
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-      const result = await chat(conversation, systemWithSummary, toolSpecs);
+      const result = await chat(
+        pruneToolResults(conversation, toolResultRound, round, pruneOptions),
+        systemWithSummary,
+        toolSpecs
+      );
 
       if (!result.toolCalls.length) {
         finalText = result.content ?? "";
@@ -736,7 +843,14 @@ async function execTask(
             (err) => `Error: ${(err as Error).message}`
           );
         }
-        conversation.push({ role: "tool", content: output, toolCallId: call.id });
+        // A single tool result must not be allowed to eat the whole window; a
+        // directory tree or a fetched page routinely would.
+        toolResultRound.set(conversation.length, round);
+        conversation.push({
+          role: "tool",
+          content: trimToTokenBudget(output, singleResultCap, activeModel),
+          toolCallId: call.id,
+        });
       }
     }
 
@@ -744,7 +858,7 @@ async function execTask(
       // Tool rounds exhausted mid-loop: force a final answer with no tools offered.
       const wrapUp = await chat(
         [
-          ...conversation,
+          ...pruneToolResults(conversation, toolResultRound, MAX_TOOL_ROUNDS, pruneOptions),
           {
             role: "user",
             content: "Answer now with your best conclusion from the tool results above.",

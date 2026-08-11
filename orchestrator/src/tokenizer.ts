@@ -88,29 +88,53 @@ export function allocateBudget(modelName: string): TokenBudget {
   }
 }
 
-// Estimate tokens for a string (rough, word-count based)
+/**
+ * Rough token count. Word count alone badly under-reads dense text — JSON, code
+ * and tool output pack far more tokens per word than prose does — so take the
+ * larger of the word estimate and a characters-per-token floor. Under-reading is
+ * the dangerous direction: it overfills the window rather than wasting it.
+ */
+const CHARS_PER_TOKEN = 4;
+
 export function estimateTokens(text: string, modelName: string = "qwen3:8b"): number {
   if (!text) return 0;
   const config = getModelConfig(modelName);
-  const words = text.split(/\s+/).length;
-  return Math.ceil(words * config.estimatedTokensPerWord);
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  return Math.max(
+    Math.ceil(words * config.estimatedTokensPerWord),
+    Math.ceil(text.length / CHARS_PER_TOKEN)
+  );
 }
 
-// Trim text to fit within a token budget
+/** Appended wherever text was cut, so a model can tell truncation from an ending. */
+export const TRUNCATION_MARKER = "\n…[trimmed]";
+
+/**
+ * Trim text to fit a token budget. Cuts on characters rather than rejoining
+ * words: tool output and code are mostly newlines and indentation, and a
+ * word-split rejoin silently flattens them into one line.
+ */
 export function trimToTokenBudget(
   text: string,
   maxTokens: number,
-  modelName: string = "qwen3:8b"
+  modelName: string = "qwen3:8b",
+  marker: string = TRUNCATION_MARKER
 ): string {
   if (!text) return "";
-  const tokens = estimateTokens(text, modelName);
-  if (tokens <= maxTokens) return text;
+  if (maxTokens <= 0) return "";
+  if (estimateTokens(text, modelName) <= maxTokens) return text;
 
-  // Binary search for the right length
-  const config = getModelConfig(modelName);
-  const targetWords = Math.floor((maxTokens / config.estimatedTokensPerWord) * 0.95); // 5% safety
-  const words = text.split(/\s+/);
-  return words.slice(0, Math.max(1, targetWords)).join(" ");
+  const markerCost = estimateTokens(marker, modelName);
+  const target = Math.max(1, maxTokens - markerCost);
+
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (estimateTokens(text.slice(0, mid), modelName) <= target) low = mid;
+    else high = mid - 1;
+  }
+  return text.slice(0, low).trimEnd() + marker;
 }
 
 // Message tier classification for compression strategy
@@ -144,5 +168,46 @@ export function getCompressionStrategy(tier: MessageTier): string {
       return "keep_outcomes_only";
     case MessageTier.Archived:
       return "move_to_archive";
+  }
+}
+
+/**
+ * Applies a tier's strategy to one message. Caps scale with the history budget
+ * rather than being fixed, so a 200k model isn't clipped to the same few hundred
+ * tokens a local 8B model needs. Returns null for archived text, which stays
+ * reachable through the rolling summary and FTS5 recall.
+ *
+ * The point of grading is that the alternative is binary: without it a message
+ * one turn past the budget line is dropped whole, however important it was.
+ */
+export function compressToTier(
+  content: string,
+  tier: MessageTier,
+  historyBudget: number,
+  modelName: string = "qwen3:8b"
+): string | null {
+  switch (getCompressionStrategy(tier)) {
+    case "keep_verbatim":
+      return content;
+    case "compress_to_decisions":
+      return trimToTokenBudget(content, tierCap(tier, historyBudget), modelName);
+    case "keep_outcomes_only":
+      return trimToTokenBudget(content, tierCap(tier, historyBudget), modelName);
+    default:
+      return null;
+  }
+}
+
+/** Per-message ceiling for a tier, as a share of the conversation history budget. */
+export function tierCap(tier: MessageTier, historyBudget: number): number {
+  switch (tier) {
+    case MessageTier.Recent:
+      return Number.POSITIVE_INFINITY;
+    case MessageTier.Medium:
+      return Math.max(150, Math.floor(historyBudget * 0.05));
+    case MessageTier.Old:
+      return Math.max(60, Math.floor(historyBudget * 0.02));
+    default:
+      return 0;
   }
 }
