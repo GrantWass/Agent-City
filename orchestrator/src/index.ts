@@ -40,6 +40,7 @@ import {
 } from "./todos.js";
 import { BACKENDS } from "./backends/index.js";
 import { listModels } from "./models.js";
+import { listToolServers } from "./tool-servers.js";
 import { CRON_PRESETS, describeCron, isValidCron } from "./cron.js";
 import { summarizeUsage } from "./usage.js";
 import { checkMcpServer, checkPath } from "./validate.js";
@@ -80,6 +81,9 @@ app.get("/backends", async () => [...Object.keys(BACKENDS), "claude-code"]);
 
 // One flat list of concrete model choices; the backend rides along with each.
 app.get("/models", async () => listModels());
+
+// Ready-made tool servers, so attaching one never means typing a path.
+app.get("/tool-servers", async () => listToolServers());
 
 app.post<{ Body: AgentInput }>("/agents", async (req, reply) => {
   try {

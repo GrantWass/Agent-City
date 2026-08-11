@@ -1093,3 +1093,19 @@ legend {
   font-size: 11px;
   opacity: 0.8;
 }
+
+.server-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.server-name small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.add-server {
+  margin-top: 4px;
+}

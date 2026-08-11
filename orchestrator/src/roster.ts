@@ -107,6 +107,30 @@ export function agentWorkspace(agent: AgentDef): string {
   return agent.workspaceDir ?? path.join(SANDBOX_ROOT, agent.id);
 }
 
+/**
+ * Servers for the chat-backend tool loop. The workspace directory used to be
+ * read only by the claude-code path, so setting it on an Ollama or DeepSeek agent
+ * silently did nothing — the agent had no file access at all. Here it grants
+ * scoped filesystem tools, which is what "this agent works in this directory"
+ * should mean on any backend. Writes still route through the approval tray.
+ */
+export function chatServers(agent: AgentDef): McpServerConfig[] {
+  const servers = agentServers(agent);
+  const dir = agent.workspaceDir?.trim();
+  if (!dir) return servers;
+  // Per-agent id: the MCP client cache is keyed by server id, so a shared one
+  // would hand another agent's workspace to whoever connected second.
+  const id = workspaceServerId(agent.id);
+  if (!servers.some((s) => s.id === id)) {
+    servers.unshift(resolveServer({ id, kind: "filesystem", dir }));
+  }
+  return servers;
+}
+
+export function workspaceServerId(agentId: string): string {
+  return `workspace-${agentId}`;
+}
+
 export function hasCapability(agent: AgentDef, capability: Capability): boolean {
   return agent.capabilities.includes(capability);
 }

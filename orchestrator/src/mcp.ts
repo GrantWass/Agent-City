@@ -19,11 +19,21 @@ export interface McpTool {
   inputSchema: Record<string, unknown>;
 }
 
-const clients = new Map<string, Client>();
+const clients = new Map<string, { client: Client; key: string }>();
+
+/** Two servers sharing an id but not a command must never share a connection. */
+function cacheKey(config: McpServerConfig): string {
+  return JSON.stringify([config.command, config.args]);
+}
 
 async function getClient(config: McpServerConfig): Promise<Client> {
+  const key = cacheKey(config);
   const cached = clients.get(config.id);
-  if (cached) return cached;
+  if (cached) {
+    if (cached.key === key) return cached.client;
+    // Same id, different target: drop the stale connection rather than serve it.
+    clients.delete(config.id);
+  }
 
   // Pass the orchestrator's full environment through — the SDK's default child env
   // strips custom vars, which would hide credentials (e.g. CANVAS_API_TOKEN) loaded
@@ -34,7 +44,7 @@ async function getClient(config: McpServerConfig): Promise<Client> {
   const transport = new StdioClientTransport({ command: config.command, args: config.args, env });
   const client = new Client({ name: "agent-orchestrator", version: "0.1.0" });
   await client.connect(transport);
-  clients.set(config.id, client);
+  clients.set(config.id, { client, key });
   return client;
 }
 

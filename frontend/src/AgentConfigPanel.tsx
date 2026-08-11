@@ -5,6 +5,7 @@ import {
   fetchCategories,
   fetchDefaultAgentIds,
   fetchModels,
+  fetchToolServers,
   resetAgentPrompt,
   testMcpServer,
   testPath,
@@ -12,6 +13,7 @@ import {
   type Agent,
   type McpServerSpec,
   type ModelChoice,
+  type ToolServerOption,
   type PathCheck,
   type ServerCheck,
 } from "./api";
@@ -41,6 +43,7 @@ type Check = { state: "idle" | "testing" | "done"; ok?: boolean; message?: strin
 export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
   const [draft, setDraft] = useState<Agent | null>(agent);
   const [models, setModels] = useState<ModelChoice[]>([]);
+  const [toolServers, setToolServers] = useState<ToolServerOption[]>([]);
   const [capabilities, setCapabilities] = useState<string[]>([]);
   const [defaultIds, setDefaultIds] = useState<string[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
@@ -52,6 +55,7 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
 
   useEffect(() => {
     fetchModels().then(setModels).catch(console.error);
+    fetchToolServers().then(setToolServers).catch(console.error);
     fetchCapabilities().then(setCapabilities).catch(console.error);
     fetchDefaultAgentIds().then(setDefaultIds).catch(console.error);
   }, []);
@@ -98,12 +102,28 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
     setServerChecks((prev) => ({ ...prev, [index]: { state: "idle" } }));
   }
 
-  function addServer() {
-    if (!draft) return;
-    set("mcpServerSpecs", [
-      ...draft.mcpServerSpecs,
-      { id: `server-${draft.mcpServerSpecs.length + 1}`, kind: "node", script: "" },
-    ]);
+  function addServer(optionId: string) {
+    if (!draft || !optionId) return;
+    const option = toolServers.find((o) => o.id === optionId);
+    if (!option) return;
+    // Keep ids unique if the same server is attached twice.
+    let spec = { ...option.spec };
+    let n = 2;
+    while (draft.mcpServerSpecs.some((s) => s.id === spec.id)) {
+      spec = { ...option.spec, id: `${option.spec.id}-${n++}` };
+    }
+    set("mcpServerSpecs", [...draft.mcpServerSpecs, spec]);
+  }
+
+  /** Servers picked from the list render as a name, not an editable path. */
+  function labelFor(spec: McpServerSpec): ToolServerOption | undefined {
+    return toolServers.find(
+      (o) =>
+        o.spec.kind === spec.kind &&
+        ("script" in o.spec && "script" in spec
+          ? o.spec.script === spec.script
+          : o.spec.kind === "browser")
+    );
   }
 
   async function runServerTest(index: number) {
@@ -283,8 +303,12 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
             set("workspaceDir", e.target.value || null);
             setWorkspaceCheck({ state: "idle" });
           }}
-          placeholder="Blank = private sandbox (claude-code only)"
+          placeholder="Blank = a private sandbox for this agent"
         />
+        <small className="muted">
+          Gives the agent read and write access to this directory. Writes still ask
+          for approval.
+        </small>
         {workspaceCheck.state === "done" && (
           <span className={`check-result ${workspaceCheck.ok ? "ok" : "bad"}`}>
             {workspaceCheck.ok ? "✓" : "✕"} {workspaceCheck.message}
@@ -319,26 +343,14 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
         {draft.mcpServerSpecs.length === 0 && <p className="muted small">None connected.</p>}
         {draft.mcpServerSpecs.map((spec, i) => {
           const check = serverChecks[i] ?? { state: "idle" };
+          const known = labelFor(spec);
           return (
             <div key={i} className="server-row">
               <div className="row">
-                <input
-                  className="grow"
-                  value={spec.id}
-                  onChange={(e) => updateServer(i, { id: e.target.value })}
-                  placeholder="id"
-                />
-                <select
-                  value={spec.kind}
-                  onChange={(e) =>
-                    updateServer(i, { kind: e.target.value } as Partial<McpServerSpec>)
-                  }
-                >
-                  <option value="node">node</option>
-                  <option value="filesystem">filesystem</option>
-                  <option value="command">command</option>
-                  <option value="browser">browser (not in use)</option>
-                </select>
+                <span className="server-name grow">
+                  {known?.label ?? spec.id}
+                  {known && <small>{known.description}</small>}
+                </span>
                 <button
                   className="ghost danger"
                   type="button"
@@ -354,7 +366,9 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
                   ×
                 </button>
               </div>
-              {spec.kind === "node" && (
+
+              {/* Only servers that aren't from the pick-list need fields. */}
+              {!known && spec.kind === "node" && (
                 <input
                   value={spec.script}
                   onChange={(e) => updateServer(i, { script: e.target.value })}
@@ -365,23 +379,8 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
                 <input
                   value={spec.dir}
                   onChange={(e) => updateServer(i, { dir: e.target.value })}
-                  placeholder="Directory the agent may read/write"
+                  placeholder="Directory the agent may read and write"
                 />
-              )}
-              {spec.kind === "browser" && (
-                <>
-                  <input
-                    value={spec.cdpEndpoint ?? ""}
-                    onChange={(e) => updateServer(i, { cdpEndpoint: e.target.value })}
-                    placeholder="http://localhost:9222 (your Chrome's debug port)"
-                  />
-                  <small className="muted">
-                    Not used by default. Needs Chrome already running via{" "}
-                    <code>npm run chrome --workspace orchestrator</code>, so unattended
-                    routines fail without it; a snapshot costs ~9k tokens, and clicks
-                    skip the approval tray. Prefer an API or CLI where one exists.
-                  </small>
-                </>
               )}
               {spec.kind === "command" && (
                 <div className="row">
@@ -401,6 +400,10 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
                   />
                 </div>
               )}
+              {spec.kind === "browser" && known?.note && (
+                <small className="check-result bad">{known.note}</small>
+              )}
+
               <div className="row">
                 <button
                   className="ghost small"
@@ -412,16 +415,36 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
                 </button>
                 {check.state === "done" && (
                   <span className={`check-result ${check.ok ? "ok" : "bad"}`}>
-                    {check.ok ? "✓" : "✕"} {check.message}
+                    {check.ok ? "\u2713" : "\u2715"} {check.message}
                   </span>
                 )}
               </div>
             </div>
           );
         })}
-        <button className="ghost" type="button" onClick={addServer}>
-          + Connect a tool server
-        </button>
+
+        <select
+          className="add-server"
+          value=""
+          onChange={(e) => {
+            addServer(e.target.value);
+            e.target.value = "";
+          }}
+        >
+          <option value="">+ Connect a tool…</option>
+          {[...new Set(toolServers.map((o) => o.group))].map((group) => (
+            <optgroup key={group} label={group}>
+              {toolServers
+                .filter((o) => o.group === group)
+                .map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.label}
+                    {o.ready ? "" : " — needs setup"}
+                  </option>
+                ))}
+            </optgroup>
+          ))}
+        </select>
       </fieldset>
 
       <fieldset>

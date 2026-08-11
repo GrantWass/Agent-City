@@ -127,6 +127,18 @@ export interface ModelChoice {
 
 export const fetchModels = () => request<ModelChoice[]>("/models");
 
+export interface ToolServerOption {
+  id: string;
+  label: string;
+  description: string;
+  group: string;
+  spec: McpServerSpec;
+  ready: boolean;
+  note?: string;
+}
+
+export const fetchToolServers = () => request<ToolServerOption[]>("/tool-servers");
+
 // ---- Conversations -----------------------------------------------------------
 
 export interface AgentMessage {

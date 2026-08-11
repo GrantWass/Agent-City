@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  chatServers,
   createAgent,
   deleteAgent,
   getAgent,
@@ -87,5 +88,53 @@ describe("categories", () => {
     createAgent({ id: "cat-d", category: "Coding" });
     expect(updateAgent("cat-d", { category: "Research" })!.category).toBe("Research");
     expect(updateAgent("cat-d", { category: "" })!.category).toBe("");
+  });
+});
+
+describe("workspace file access", () => {
+  it("grants scoped filesystem tools when a workspace is set", () => {
+    createAgent({ id: "ws-a", workspaceDir: "/tmp/ws-a-test" });
+    const ids = chatServers(getAgent("ws-a")!).map((s) => s.id);
+    expect(ids).toContain("workspace-ws-a");
+  });
+
+  it("adds nothing when no workspace is set", () => {
+    createAgent({ id: "ws-b" });
+    expect(chatServers(getAgent("ws-b")!)).toEqual([]);
+  });
+
+  it("scopes the filesystem server to the workspace directory", () => {
+    createAgent({ id: "ws-c", workspaceDir: "/tmp/ws-c-test" });
+    const ws = chatServers(getAgent("ws-c")!).find((s) => s.id === "workspace-ws-c")!;
+    expect(ws.args).toContain("/tmp/ws-c-test");
+    // Keeps the lean tool set; 14 filesystem tools would swamp a small model.
+    expect(ws.onlyTools).toEqual([
+      "read_text_file",
+      "write_file",
+      "edit_file",
+      "list_directory",
+    ]);
+  });
+
+  it("keeps explicitly attached servers alongside the workspace", () => {
+    createAgent({
+      id: "ws-d",
+      workspaceDir: "/tmp/ws-d-test",
+      mcpServerSpecs: [{ id: "canvas", kind: "node", script: "/tmp/canvas.js" }],
+    });
+    const ids = chatServers(getAgent("ws-d")!).map((s) => s.id);
+    expect(ids).toEqual(["workspace-ws-d", "canvas"]);
+  });
+
+  it("gives each agent its own workspace server id", () => {
+    createAgent({ id: "ws-e", workspaceDir: "/tmp/ws-e-test" });
+    createAgent({ id: "ws-f", workspaceDir: "/tmp/ws-f-test" });
+    const e = chatServers(getAgent("ws-e")!)[0];
+    const f = chatServers(getAgent("ws-f")!)[0];
+    // A shared id would let the MCP client cache serve one agent the other's
+    // directory, which is a cross-agent read.
+    expect(e.id).not.toBe(f.id);
+    expect(e.args).toContain("/tmp/ws-e-test");
+    expect(f.args).toContain("/tmp/ws-f-test");
   });
 });

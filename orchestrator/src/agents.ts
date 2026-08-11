@@ -24,6 +24,7 @@ import { callTool, disconnectServer, listTools, nodeServer } from "./mcp.js";
 import {
   agentServers,
   agentWorkspace,
+  chatServers,
   getAgent,
   hasCapability,
   listAgents,
@@ -598,7 +599,8 @@ async function execTask(
       }
     };
 
-    const servers = agentServers(agent);
+    // Includes the workspace directory as scoped filesystem tools, if one is set.
+    const servers = chatServers(agent);
     const mcpTools = servers.length ? await listTools(servers) : [];
     const toolSpecs = [
       ...mcpTools.map((t) => ({
