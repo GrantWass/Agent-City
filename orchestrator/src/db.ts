@@ -137,6 +137,10 @@ db.exec(`
     priority INTEGER NOT NULL DEFAULT 2,
     assigned_agent_id TEXT,
     created_by TEXT NOT NULL DEFAULT 'user',
+    -- Set when assigning the item started a task, so the backlog is a queue
+    -- rather than a notepad; NULL means nobody has picked it up yet.
+    task_id INTEGER,
+    dispatched_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     done_at TEXT
@@ -179,6 +183,11 @@ function addColumn(table: string, column: string, definition: string) {
 addColumn("agents", "auto_approve", `TEXT NOT NULL DEFAULT '[]'`);
 addColumn("agents", "category", `TEXT NOT NULL DEFAULT ''`);
 addColumn("routines", "schedule", `TEXT NOT NULL DEFAULT '0 8 * * *'`);
+addColumn("todos", "task_id", `INTEGER`);
+addColumn("todos", "dispatched_at", `TEXT`);
+// Approvals that nobody answered used to be filed as refusals; the distinction
+// matters, so record when a decision actually arrived.
+addColumn("approvals", "decided_at", `TEXT`);
 
 // Routines used to run at "the first tick at or after this local hour"; carry
 // that intent over to the equivalent daily cron before the column disappears.

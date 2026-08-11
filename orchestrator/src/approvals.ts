@@ -2,13 +2,20 @@ import { db } from "./db.js";
 import { emitEvent } from "./events.js";
 import { notify } from "./notify.js";
 
-const DESTRUCTIVE_TOOL_PATTERN = /^(write_file|edit_file|move_file|delete|remove)/i;
+// Agents run everything they're given except writes: reads, searches and
+// lookups are theirs to make, and only changing something on disk pauses for
+// the user. Names are matched unanchored so an MCP server's prefixed tool
+// (mcp__workspace__write_file) is caught too.
+const DESTRUCTIVE_TOOL_PATTERN = /(write_file|edit_file|move_file|delete|remove)/i;
 
 export function isDestructive(toolName: string): boolean {
   return DESTRUCTIVE_TOOL_PATTERN.test(toolName);
 }
 
-const pending = new Map<number, { resolve: (approved: boolean) => void }>();
+/** An unanswered request is not a refusal, and the agent shouldn't hear one. */
+export type ApprovalOutcome = "approved" | "denied" | "timed_out";
+
+const pending = new Map<number, { resolve: (outcome: ApprovalOutcome) => void }>();
 const APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
 
 export function requestApproval(
@@ -16,7 +23,7 @@ export function requestApproval(
   toolName: string,
   args: Record<string, unknown>,
   reason: string = ""
-): Promise<boolean> {
+): Promise<ApprovalOutcome> {
   const result = db
     .prepare(
       `INSERT INTO approvals (agent_id, tool_name, arguments, reason) VALUES (?, ?, ?, ?)`
@@ -37,15 +44,18 @@ export function requestApproval(
     tags: "hourglass_flowing_sand",
   });
 
-  return new Promise<boolean>((resolve) => {
+  return new Promise<ApprovalOutcome>((resolve) => {
     pending.set(id, { resolve });
     setTimeout(() => {
       if (pending.has(id)) {
         pending.delete(id);
-        db.prepare(`UPDATE approvals SET status = 'timed_out' WHERE id = ?`).run(id);
-        recordDeniedApproval(agentId, toolName, args, reason);
+        // Nobody was at the desk. Recording this as a denial would teach the
+        // agent that the user refuses work they were merely asleep for.
+        db.prepare(
+          `UPDATE approvals SET status = 'timed_out', decided_at = datetime('now') WHERE id = ?`
+        ).run(id);
         emitEvent({ type: "approval_decided", id, agentId, approved: false });
-        resolve(false);
+        resolve("timed_out");
       }
     }, APPROVAL_TIMEOUT_MS);
   });
@@ -58,7 +68,7 @@ export function decideApproval(id: number, approved: boolean): boolean {
   const row = db
     .prepare(`SELECT agent_id, tool_name, arguments, reason FROM approvals WHERE id = ?`)
     .get(id) as { agent_id: string; tool_name: string; arguments: string; reason: string } | undefined;
-  db.prepare(`UPDATE approvals SET status = ? WHERE id = ?`).run(
+  db.prepare(`UPDATE approvals SET status = ?, decided_at = datetime('now') WHERE id = ?`).run(
     approved ? "approved" : "denied",
     id
   );
@@ -68,7 +78,7 @@ export function decideApproval(id: number, approved: boolean): boolean {
     }
     emitEvent({ type: "approval_decided", id, agentId: row.agent_id, approved });
   }
-  entry.resolve(approved);
+  entry.resolve(approved ? "approved" : "denied");
   return true;
 }
 

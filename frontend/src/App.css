@@ -1109,3 +1109,110 @@ legend {
 .add-server {
   margin-top: 4px;
 }
+
+/* ---- Digest ---------------------------------------------------------------- */
+
+.digest {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.stat-value.danger {
+  color: var(--danger);
+}
+
+.digest-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  background: var(--panel-2);
+  border-radius: var(--radius);
+}
+
+.digest-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.digest-title {
+  font-weight: 600;
+  font-size: 13px;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.digest-body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  /* Routine output can be long; the full text lives in the conversation. */
+  max-height: 7.5em;
+  overflow: hidden;
+}
+
+.digest-body.clamp {
+  max-height: 3em;
+}
+
+.digest-item .tag {
+  align-self: flex-start;
+}
+
+.digest-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px 0;
+  font-size: 12px;
+}
+
+.digest-mark {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.digest-mark.done {
+  color: var(--ok);
+}
+
+.run-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+
+.run-dot.run-done {
+  background: var(--ok);
+}
+
+.run-dot.run-error {
+  background: var(--danger);
+}
+
+.run-dot.run-running {
+  background: var(--accent);
+}
+
+.todo-notes {
+  margin: 2px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+  white-space: pre-wrap;
+  max-height: 4.5em;
+  overflow: hidden;
+}
+
+.tag.running {
+  color: var(--accent);
+  border-color: rgba(91, 141, 239, 0.4);
+}

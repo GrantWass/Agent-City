@@ -43,6 +43,7 @@ import { listModels } from "./models.js";
 import { listToolServers } from "./tool-servers.js";
 import { CRON_PRESETS, describeCron, isValidCron } from "./cron.js";
 import { summarizeUsage } from "./usage.js";
+import { buildDigest } from "./digest.js";
 import { checkMcpServer, checkPath } from "./validate.js";
 import type { McpServerSpec } from "./mcp.js";
 import { bus, type AgentEvent } from "./events.js";
@@ -279,6 +280,13 @@ app.post<{ Params: { id: string } }>("/routines/:id/run", async (req, reply) => 
   } catch (err) {
     return reply.code(400).send({ error: (err as Error).message });
   }
+});
+
+// ---- Digest ------------------------------------------------------------------
+
+// What ran while nobody was watching, in one call.
+app.get<{ Querystring: { hours?: string } }>("/digest", async (req) => {
+  return buildDigest(Number(req.query.hours ?? 24));
 });
 
 // ---- Usage -------------------------------------------------------------------

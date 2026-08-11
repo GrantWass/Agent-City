@@ -117,6 +117,9 @@ export function TodoPanel({ agents, onEvent }: Props) {
             </button>
             <div className="todo-body">
               <span className="todo-text">{todo.text}</span>
+              {/* Dispatched work reports back into notes; without this the result
+                  of an item an agent ran would only exist in a conversation. */}
+              {todo.notes && <p className="todo-notes">{todo.notes}</p>}
               <div className="todo-controls">
                 <select
                   value={todo.priority}
@@ -132,15 +135,21 @@ export function TodoPanel({ agents, onEvent }: Props) {
                 <select
                   value={todo.assigned_agent_id ?? ""}
                   onChange={(e) => handleAssign(todo, e.target.value)}
-                  title="Assign to an agent"
+                  title="Assign to an agent — they start on it immediately"
                 >
                   <option value="">unassigned</option>
                   {agents.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.name}
+                      {a.enabled ? "" : " (off)"}
                     </option>
                   ))}
                 </select>
+                {todo.task_id && todo.status === "in_progress" && (
+                  <span className="tag running" title={`Running as task #${todo.task_id}`}>
+                    running
+                  </span>
+                )}
                 {todo.created_by !== "user" && (
                   <span className="tag" title="Added by an agent">
                     {todo.created_by}

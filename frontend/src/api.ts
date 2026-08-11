@@ -115,6 +115,40 @@ export interface UsageSummary {
 
 export const fetchUsage = (days = 30) => request<UsageSummary>(`/usage?days=${days}`);
 
+// ---- Digest ------------------------------------------------------------------
+
+export interface Digest {
+  since: string;
+  hours: number;
+  routines: {
+    id: string;
+    title: string;
+    agent_id: string;
+    last_run_at: string | null;
+    last_status: string | null;
+    last_result: string | null;
+  }[];
+  tasks: { done: number; failed: number; running: number };
+  failures: { id: number; agent_id: string; text: string; error: string | null; created_at: string }[];
+  todos: {
+    added: { id: number; text: string; status: string; assigned_agent_id: string | null }[];
+    completed: { id: number; text: string; assigned_agent_id: string | null }[];
+    openCount: number;
+  };
+  blocked: {
+    id: number;
+    agent_id: string;
+    tool_name: string;
+    reason: string;
+    status: string;
+    created_at: string;
+  }[];
+  cost: { costUsd: number; tokens: number; calls: number };
+  quiet: boolean;
+}
+
+export const fetchDigest = (hours = 24) => request<Digest>(`/digest?hours=${hours}`);
+
 export interface ModelChoice {
   /** "<backend>::<model>" — the value the picker round-trips. */
   id: string;
@@ -188,6 +222,9 @@ export interface Todo {
   priority: number;
   assigned_agent_id: string | null;
   created_by: string;
+  /** Set once assignment started a task; the item is running, not just labelled. */
+  task_id: number | null;
+  dispatched_at: string | null;
   created_at: string;
   done_at: string | null;
 }

@@ -33,7 +33,16 @@ import {
   MCP_SERVERS_DIR,
   type AgentDef,
 } from "./roster.js";
-import { callTodoTool, TODO_OWNER_TOOLS, TODO_TOOL_NAMES, TODO_WRITE_TOOLS } from "./todos.js";
+import {
+  callTodoTool,
+  completeDispatchedTodo,
+  failDispatchedTodo,
+  setTodoDispatcher,
+  TODO_OWNER_TOOLS,
+  TODO_TOOL_NAMES,
+  TODO_WRITE_TOOLS,
+  type Todo,
+} from "./todos.js";
 import { allocateBudget, estimateTokens } from "./tokenizer.js";
 import { recordUsage } from "./usage.js";
 
@@ -479,6 +488,32 @@ export function getTask(taskId: number) {
   return db.prepare(`SELECT * FROM tasks WHERE id = ?`).get(taskId);
 }
 
+/**
+ * Assigning a backlog item runs it. Without this the todo list is a notepad:
+ * assignment sets a label and the work only starts when a human retypes it.
+ * Runs in the agent's side-channel so background work never lands mid-thread.
+ */
+function dispatchTodo(todo: Todo): number | null {
+  const agent = getAgent(todo.assigned_agent_id ?? "");
+  if (!agent?.enabled) return null;
+  // An item an agent assigned to itself is a note, not a work order. Dispatching
+  // those would let a running task queue its own successor without end.
+  if (todo.created_by === agent.id) return null;
+
+  const text = `[todo #${todo.id}] ${todo.text}${todo.notes ? `\n\n${todo.notes}` : ""}`;
+  try {
+    return submitTask(agent.id, text, {
+      conversationId: getA2AConversationId(agent.id),
+      onDone: (result) => completeDispatchedTodo(todo.id, result),
+      onError: (err) => failDispatchedTodo(todo.id, err.message),
+    });
+  } catch {
+    return null;
+  }
+}
+
+setTodoDispatcher(dispatchTodo);
+
 /** The built-in tools an agent gets on top of its MCP servers, per its capabilities. */
 function builtinTools(agent: AgentDef) {
   const tools = [askAgentTool(agent.id), RECALL_TOOL].filter(Boolean) as {
@@ -676,18 +711,26 @@ async function execTask(
           output = registerMcpTool(String(call.arguments.filename), String(call.arguments.agentId));
         } else if (needsApproval(agent, call.name)) {
           setAgentStatus(agentId, "waiting");
-          const approved = await requestApproval(
+          const outcome = await requestApproval(
             agentId,
             call.name,
             call.arguments,
             approvalReason(call.name, call.arguments)
           );
           setAgentStatus(agentId, "working");
-          output = approved
-            ? await callTool(servers, call.name, call.arguments).catch(
-                (err) => `Error: ${(err as Error).message}`
-              )
-            : "Denied by user. Do not retry this exact call without checking with them.";
+          if (outcome === "approved") {
+            output = await callTool(servers, call.name, call.arguments).catch(
+              (err) => `Error: ${(err as Error).message}`
+            );
+          } else if (outcome === "denied") {
+            output = "Denied by user. Do not retry this exact call without checking with them.";
+          } else {
+            // Scheduled work runs while the user is away; say so plainly rather
+            // than letting the agent conclude it was refused.
+            output =
+              "No one was available to approve this. Carry on without it and end by " +
+              "listing what still needs approval.";
+          }
         } else {
           output = await callTool(servers, call.name, call.arguments).catch(
             (err) => `Error: ${(err as Error).message}`

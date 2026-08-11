@@ -17,17 +17,26 @@ it is editable from the UI. Nothing about an agent lives in code.
   and tools. One model list covers Claude Code, DeepSeek and whatever you have
   pulled in Ollama; picking one sets its backend for you. Add, disable, or delete
   agents here.
-- **Todos** — one shared backlog. Any agent can record an item it runs into;
-  only the owner (the Orchestrator by default) completes and assigns them, so
-  work gets captured widely but driven from one place.
+- **Digest** — what happened while you weren't watching: routines that ran and
+  what they said, failed tasks with their errors, calls that stalled waiting for
+  approval, backlog added and closed, and the spend. Opens by default.
+- **Todos** — one shared backlog, and a queue rather than a notepad. Any agent
+  can record an item it runs into; only the owner (the Orchestrator by default)
+  completes and assigns them. **Assigning an item starts it** — the agent runs it
+  in its side channel and the result is written back onto the item, so the loop
+  closes without anyone retyping the task. A failed run reopens the item with the
+  reason attached.
 - **Routines** — scheduled prompts per agent on a cron expression (presets or
   free text, validated live), with last-run status and a "run now" button. A run
   missed while the machine was off still fires once it comes back.
 - **Usage** — token and cost accounting per agent, model, and day. Numbers come
   from the backends themselves, so local models read as free and cloud spend is
   actual rather than estimated.
-- **Approvals** — destructive tool calls pause until you approve or deny them.
-  "Always allow" trusts that one tool for that one agent from then on.
+- **Approvals** — agents run everything except writes on their own; only a call
+  that changes something on disk pauses for you. "Always allow" trusts that one
+  tool for that one agent from then on. A request nobody answers expires as
+  unanswered, not as a refusal — scheduled work shouldn't learn that you said no
+  while you were asleep. Expired and denied calls both surface in the Digest.
 
 Config validates before it bites: **Test connection** actually starts an MCP
 server and lists its tools, and **Check** stats a workspace directory. Edited a

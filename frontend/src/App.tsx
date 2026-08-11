@@ -5,14 +5,16 @@ import { AgentConfigPanel } from "./AgentConfigPanel";
 import { TodoPanel } from "./TodoPanel";
 import { RoutinePanel } from "./RoutinePanel";
 import { UsagePanel } from "./UsagePanel";
+import { DigestPanel } from "./DigestPanel";
 import { ActivityLog } from "./ActivityLog";
 import { ApprovalTray } from "./ApprovalTray";
 import { useAgents } from "./useAgents";
 import "./App.css";
 
-type Tab = "config" | "todos" | "routines" | "usage" | "activity";
+type Tab = "digest" | "config" | "todos" | "routines" | "usage" | "activity";
 
 const TABS: { id: Tab; label: string }[] = [
+  { id: "digest", label: "Digest" },
   { id: "config", label: "Config" },
   { id: "todos", label: "Todos" },
   { id: "routines", label: "Routines" },
@@ -23,7 +25,8 @@ const TABS: { id: Tab; label: string }[] = [
 function App() {
   const { agents, onEvent, wsEpoch, connected, refresh } = useAgents();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>("todos");
+  // Opens on the digest: the first question each morning is what happened overnight.
+  const [tab, setTab] = useState<Tab>("digest");
   const [unread, setUnread] = useState<Record<string, number>>({});
   const [currentTool, setCurrentTool] = useState<Record<string, string>>({});
   const selectedRef = useRef(selectedId);
@@ -109,6 +112,7 @@ function App() {
               refresh();
             }} />
           )}
+          {tab === "digest" && <DigestPanel agents={agents} onEvent={onEvent} />}
           {tab === "todos" && <TodoPanel agents={agents} onEvent={onEvent} />}
           {tab === "routines" && <RoutinePanel agents={agents} onEvent={onEvent} />}
           {tab === "usage" && <UsagePanel agents={agents} onEvent={onEvent} />}

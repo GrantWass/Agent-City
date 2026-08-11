@@ -29,7 +29,15 @@ npx tsc -b --noEmit                      # in frontend/
 - `orchestrator/src/todos.ts` — the shared backlog and its built-in tools, split
   by ownership: the `todos` capability grants `list_todos`/`add_todo` so any
   agent can record work, while `todos-owner` adds `complete_todo`/`assign_todo`
-  and should belong to exactly one agent (the orchestrator by default).
+  and should belong to exactly one agent (the orchestrator by default). Giving an
+  item an owner *dispatches* it — `setTodoDispatcher` is injected by `agents.ts`
+  rather than imported, since the dependency arrow only runs one way. Only a
+  change of owner starts work, so editing a running item doesn't restart it, and
+  an agent's note to itself (`created_by === owner`) is never dispatched.
+- `orchestrator/src/digest.ts` — the "what happened overnight" query: routine
+  runs, failed tasks, approvals that stalled or were refused, backlog churn, and
+  spend, over one window. Read-only; every field comes from a table something
+  else already writes.
 - `orchestrator/src/routines.ts` — DB-backed schedules driven by cron
   expressions, one-shot retry on failure, last-run status per routine. `isDue`
   compares the last matching cron slot against `last_run_at`, so a run missed
@@ -60,8 +68,8 @@ npx tsc -b --noEmit                      # in frontend/
   actually pulled. The backend is derived from the chosen model, never picked
   separately in the UI.
 - `frontend/src/` — `AgentSidebar` (grouped by the agent's free-text
-  `category`), `ConversationView`, `AgentConfigPanel`, `TodoPanel`,
-  `RoutinePanel`, `UsagePanel`, `ActivityLog`, `ApprovalTray`.
+  `category`), `ConversationView`, `AgentConfigPanel`, `DigestPanel` (the default
+  tab), `TodoPanel`, `RoutinePanel`, `UsagePanel`, `ActivityLog`, `ApprovalTray`.
 
 ## Conventions & guardrails
 
@@ -75,6 +83,9 @@ npx tsc -b --noEmit                      # in frontend/
   explicitly with `addColumn`.
 - Never put a `<button>` inside a `<label>` — the label proxies the click and the
   button never fires.
+- Approval gates writes only; everything else runs unprompted. An unanswered
+  request resolves as `timed_out`, which is not a denial and must never be
+  recorded as one — routines run while the user is asleep.
 - Verify before finishing: typecheck what you touched; run the orchestrator test
   suite for orchestrator changes. For user-facing behavior, drive the real app
   (curl the API, Playwright screenshots) rather than trusting types — CORS,

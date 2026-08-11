@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   decideApproval,
+  getDeniedApprovals,
   isDestructive,
   listPendingApprovals,
   requestApproval,
@@ -13,6 +14,8 @@ describe("isDestructive", () => {
     expect(isDestructive("edit_file")).toBe(true);
     expect(isDestructive("move_file")).toBe(true);
     expect(isDestructive("delete_thing")).toBe(true);
+    // Servers prefix their tools; the rule has to see through that.
+    expect(isDestructive("mcp__workspace__write_file")).toBe(true);
   });
 
   it("passes read-only tools through", () => {
@@ -24,20 +27,30 @@ describe("isDestructive", () => {
 });
 
 describe("approval flow", () => {
-  it("resolves true when approved", async () => {
+  it("resolves approved when approved", async () => {
     const pending = requestApproval("tester", "write_file", { path: "a.txt" });
     const [row] = listPendingApprovals() as { id: number }[];
     expect(row).toBeTruthy();
     expect(decideApproval(row.id, true)).toBe(true);
-    await expect(pending).resolves.toBe(true);
+    await expect(pending).resolves.toBe("approved");
   });
 
-  it("resolves false when denied, and clears from the pending list", async () => {
+  it("resolves denied when denied, and clears from the pending list", async () => {
     const pending = requestApproval("tester", "delete_file", { path: "b.txt" });
     const [row] = listPendingApprovals() as { id: number }[];
     expect(decideApproval(row.id, false)).toBe(true);
-    await expect(pending).resolves.toBe(false);
+    await expect(pending).resolves.toBe("denied");
     expect(listPendingApprovals().length).toBe(0);
+  });
+
+  it("records a real refusal, but not an unanswered one", async () => {
+    const pending = requestApproval("recorder", "write_file", { path: "c.txt" });
+    const [row] = listPendingApprovals() as { id: number }[];
+    decideApproval(row.id, false);
+    await pending;
+    // A denial the user actually made is remembered; a timeout must not be,
+    // or scheduled work teaches the agent it was refused while nobody was up.
+    expect(getDeniedApprovals("recorder").length).toBe(1);
   });
 
   it("rejects decisions for unknown or already-decided approvals", () => {
