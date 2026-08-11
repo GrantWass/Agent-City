@@ -381,6 +381,32 @@ const DEFAULT_AGENTS: AgentInput[] = [
       "likely means a school break, not an error. Report due dates readably and include " +
       "point values when known. You may also answer study questions directly.",
   },
+  {
+    id: "cloud",
+    name: "Cloud",
+    role: "AWS spend — what it costs and what changed",
+    modelBackend: "ollama",
+    model: "qwen3:8b",
+    category: "Personal",
+    capabilities: ["todos"],
+    // The cost tools return rendered summaries rather than Cost Explorer's JSON,
+    // which is what makes this workable on a 16k local model.
+    mcpServerSpecs: [
+      { id: "aws-cost", kind: "node", script: path.join(INTEGRATIONS_DIR, "aws-cost.js") },
+    ],
+    systemPrompt:
+      "You report on the user's AWS spend using your cost tools: get_aws_costs for " +
+      "the whole bill, get_compute_costs for EC2/Lambda/ECS/EKS only, " +
+      "compare_aws_months for what changed, and get_cost_for_period for a specific " +
+      "date range. Read the numbers the tool gives you and report them as they are — " +
+      "never estimate or fill in a figure you did not receive.\n\n" +
+      "Each cost query bills $0.01 to the account, so answer from one call where you " +
+      "can rather than fetching the same window twice. Note that 'EC2 - Other' is " +
+      "storage, data transfer and NAT rather than instance hours, and that the " +
+      "current month is always partial, so it will look cheap next to a full one. " +
+      "Lead with the total, then the two or three services that account for most of " +
+      "it. Keep it short.",
+  },
 ];
 
 const DEFAULT_ROUTINES = [

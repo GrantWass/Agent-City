@@ -53,8 +53,13 @@ Seeded on first run into an empty database, then yours to change:
 | **Coder** | Coding | Writes code and builds reusable MCP tools for other agents | Claude Code CLI |
 | **Maintainer** | Coding | Improves this project itself | Claude Code CLI |
 | **Coursework** | Personal | Canvas courses, assignments, deadlines | Ollama |
+| **Cloud** | Personal | AWS spend — what it costs and what changed | Ollama |
 
 Categories are free text — rename them, or add your own, in an agent's config.
+
+Defaults only seed into an *empty* database, so an agent added to the shipped set
+after your database exists won't appear on its own — **Restore defaults** in the
+sidebar creates the ones you're missing without touching the agents you have.
 
 ## Web access
 
@@ -110,6 +115,16 @@ behavior is configuration rather than a hardcoded agent id:
 **Connected tools** are MCP servers picked from a list — the shipped integrations,
 anything an agent has built, or a custom command — each with a Test connection
 button. Nothing requires typing a path.
+
+Shipped integrations:
+
+- **Web** — `fetch_url` and `search_web`, keyless, ~300 tokens a call
+- **Canvas** — courses, assignments, deadlines, missing submissions
+- **AWS costs** — read-only spend by service through your configured `aws` CLI
+  profile. No keys are stored here; it shells out to `aws` with a fixed argv and
+  never a shell, so nothing an agent says can become a command. Cost Explorer
+  bills **$0.01 per query**, which the tool descriptions tell the agent about.
+  Needs `ce:GetCostAndUsage` on whichever identity `aws configure` set up.
 
 Setting an agent's **workspace directory** gives it scoped file access on any
 backend. How much depends on the model: agents under a 32k context window get

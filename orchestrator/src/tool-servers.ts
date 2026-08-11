@@ -26,6 +26,10 @@ const KNOWN: Record<string, { label: string; description: string }> = {
     label: "Web",
     description: "Fetch a page and search the web — cheap enough for local models",
   },
+  "aws-cost.js": {
+    label: "AWS costs",
+    description: "Read-only cloud spend by service, via your configured aws CLI profile",
+  },
 };
 
 function scripts(dir: string): string[] {

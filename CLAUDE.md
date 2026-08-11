@@ -61,8 +61,11 @@ npx tsc -b --noEmit                      # in frontend/
   UI-editable form; `onlyTools` allowlists keep tool specs small. The `browser`
   kind resolves to `@playwright/mcp` pointed at the user's own Chrome over CDP —
   supported but attached to no agent by default; prefer an API or CLI.
-- `orchestrator/integrations/` — `canvas.js`, and `web.js` (keyless `fetch_url` /
-  `search_web`, ~300 tokens a call) for agents too small for a real browser.
+- `orchestrator/integrations/` — `canvas.js`, `web.js` (keyless `fetch_url` /
+  `search_web`, ~300 tokens a call) for agents too small for a real browser, and
+  `aws-cost.js` (read-only spend via the local `aws` CLI — `execFile` with a
+  fixed argv, never a shell, and rendered summaries rather than Cost Explorer's
+  JSON so a 16k local model can consume them; each query bills $0.01).
 - `orchestrator/src/models.ts` — one flat model list for the config picker;
   Ollama entries come from a live `/api/tags` call so the UI shows what is
   actually pulled. The backend is derived from the chosen model, never picked
