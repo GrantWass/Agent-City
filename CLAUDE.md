@@ -45,7 +45,11 @@ npx tsc -b --noEmit                      # in frontend/
   recall, agent-to-agent side-channels.
 - `orchestrator/src/backends/` — ollama (num_ctx 16384), deepseek, claude-code
   (headless `claude -p`, sessions resumed per conversation).
-- `orchestrator/src/mcp.ts` — MCP client. `McpServerSpec` is the serializable,
+- `orchestrator/src/tool-servers.ts` — discovers attachable servers so the config
+  form is a pick list, never a path field.
+- `orchestrator/src/mcp.ts` — MCP client, plus `isSecretPath`: credential files
+  are refused at the `callTool` choke point whatever the workspace allows.
+  `McpServerSpec` is the serializable,
   UI-editable form; `onlyTools` allowlists keep tool specs small. The `browser`
   kind resolves to `@playwright/mcp` pointed at the user's own Chrome over CDP —
   supported but attached to no agent by default; prefer an API or CLI.
@@ -75,6 +79,8 @@ npx tsc -b --noEmit                      # in frontend/
   suite for orchestrator changes. For user-facing behavior, drive the real app
   (curl the API, Playwright screenshots) rather than trusting types — CORS,
   preflight, and form wiring bugs are invisible to `tsc`.
+- A workspace directory grants file tools on every backend via `chatServers`;
+  `workspaceTools` sizes the set to the model's context window.
 - Context discipline is a core design value: the local model is small (qwen3:8b),
   so keep system prompts lean and tool lists allowlisted. Concretely: a full
   `browser_snapshot` is ~9k tokens and the 24 Playwright tool specs ~4.6k, so the

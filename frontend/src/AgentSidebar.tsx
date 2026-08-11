@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { createAgent, restoreDefaultAgents, type Agent } from "./api";
+import { createAgent, fetchToolServers, restoreDefaultAgents, type Agent } from "./api";
 
 interface Props {
   agents: Agent[];
@@ -71,6 +71,9 @@ export function AgentSidebar({
     const id = newId.trim().toLowerCase().replace(/\s+/g, "-");
     if (!id) return;
     try {
+      // Start with web access and todo visibility; an agent with no tools at all
+      // can only chat, which is rarely what someone wants on creation.
+      const web = (await fetchToolServers().catch(() => [])).find((o) => o.id === "web");
       const agent = await createAgent({
         id,
         name: newId.trim(),
@@ -79,6 +82,8 @@ export function AgentSidebar({
         modelBackend: "ollama",
         model: "qwen3:8b",
         category: newCategory.trim(),
+        capabilities: ["todos"],
+        mcpServerSpecs: web ? [web.spec] : [],
       });
       setNewId("");
       setNewCategory("");

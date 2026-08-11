@@ -2,7 +2,14 @@ import path from "node:path";
 import { db } from "./db.js";
 import { emitEvent } from "./events.js";
 import type { BackendId } from "./backends/index.js";
-import { resolveServer, type McpServerConfig, type McpServerSpec } from "./mcp.js";
+import {
+  resolveServer,
+  CAPABLE_FS_TOOLS,
+  CORE_FS_TOOLS,
+  type McpServerConfig,
+  type McpServerSpec,
+} from "./mcp.js";
+import { getModelConfig } from "./tokenizer.js";
 
 export const SANDBOX_ROOT = path.resolve(import.meta.dirname, "../sandbox");
 export const MCP_SERVERS_DIR = path.resolve(import.meta.dirname, "../mcp-servers");
@@ -122,13 +129,22 @@ export function chatServers(agent: AgentDef): McpServerConfig[] {
   // would hand another agent's workspace to whoever connected second.
   const id = workspaceServerId(agent.id);
   if (!servers.some((s) => s.id === id)) {
-    servers.unshift(resolveServer({ id, kind: "filesystem", dir }));
+    servers.unshift(resolveServer({ id, kind: "filesystem", dir, onlyTools: workspaceTools(agent) }));
   }
   return servers;
 }
 
 export function workspaceServerId(agentId: string): string {
   return `workspace-${agentId}`;
+}
+
+/**
+ * How much filesystem tooling the agent's model can afford. The full set is
+ * ~3.2k tokens of spec, which is 5% of DeepSeek's window but a fifth of
+ * qwen3:8b's — so small models get the lean four and bigger ones get search.
+ */
+export function workspaceTools(agent: AgentDef): string[] {
+  return getModelConfig(agent.model).contextWindow >= 32000 ? CAPABLE_FS_TOOLS : CORE_FS_TOOLS;
 }
 
 export function hasCapability(agent: AgentDef, capability: Capability): boolean {

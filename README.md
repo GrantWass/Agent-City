@@ -98,8 +98,20 @@ behavior is configuration rather than a hardcoded agent id:
 - **Build new tools** — write tool servers and attach them to other agents
 - **Apply directives** — act on `REGISTER_TOOL:` / `TODO:` lines in its replies
 
-**Connected tools** are MCP servers (Canvas, web, filesystem, or anything the
-Coder writes), each with a Test connection button.
+**Connected tools** are MCP servers picked from a list — the shipped integrations,
+anything an agent has built, or a custom command — each with a Test connection
+button. Nothing requires typing a path.
+
+Setting an agent's **workspace directory** gives it scoped file access on any
+backend. How much depends on the model: agents under a 32k context window get
+read, write, edit and list; larger ones (DeepSeek, Claude Code) also get
+`search_files`, `directory_tree` and batch reads, since the fuller set costs
+~3.2k tokens of tool spec.
+
+Credential files are refused regardless of workspace — `.env`, `.creds*`,
+`.netrc`, `id_rsa`, `*.pem`, `secrets.*` and similar. Directory listings still
+show the names; only the contents are blocked. This applies to the MCP tool path;
+claude-code agents use the CLI's own permission system instead.
 
 ## Prerequisites
 

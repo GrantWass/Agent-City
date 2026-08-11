@@ -75,6 +75,11 @@ export async function callTool(
   const match = tools.find((t) => t.name === toolName);
   if (!match) throw new Error(`Tool not available to this agent: ${toolName}`);
 
+  const secret = secretArgument(args);
+  if (secret) {
+    return `Refused: '${secret}' looks like a credentials file. Ask the user for what you need from it rather than reading it.`;
+  }
+
   const config = configs.find((c) => c.id === match.serverId)!;
   const client = await getClient(config);
   const result = await client.callTool({ name: toolName, arguments: args });
@@ -86,9 +91,61 @@ export async function callTool(
     .join("\n");
 }
 
+/**
+ * Files an agent must never read or write, whatever its workspace is. A workspace
+ * is granted for the code in it, not the credentials that happen to sit alongside;
+ * and with a cloud backend, reading one puts it in a third party's request log.
+ * Listing a directory still shows these names — only their contents are refused.
+ */
+const SECRET_FILE_PATTERNS = [
+  /^\.env(?!\.example|\.sample|\.template)(\..+)?$/i,
+  /^\.?creds?(\..+)?$/i,
+  /credentials?$/i,
+  /^\.git-credentials$/i,
+  /^\.(netrc|npmrc|pypirc)$/i,
+  /^id_(rsa|dsa|ecdsa|ed25519)$/i,
+  /\.(pem|pfx|p12|keystore|jks)$/i,
+  /^secrets?\.(json|ya?ml|toml|ini|env)$/i,
+  /^service-account.*\.json$/i,
+];
+
+export function isSecretPath(value: string): boolean {
+  const base = value.split(/[\\/]/).filter(Boolean).pop() ?? "";
+  return SECRET_FILE_PATTERNS.some((re) => re.test(base));
+}
+
+/** The first argument that names a protected file, if any. */
+function secretArgument(args: Record<string, unknown>): string | undefined {
+  for (const value of Object.values(args)) {
+    if (typeof value === "string" && isSecretPath(value)) return value;
+    if (Array.isArray(value)) {
+      const hit = value.find((v) => typeof v === "string" && isSecretPath(v));
+      if (hit) return hit as string;
+    }
+  }
+  return undefined;
+}
+
 // The lean set that covers day-to-day file work; the server's other 10 tools
 // (trees, media, batch reads, metadata) cost far more context than they earn.
 const CORE_FS_TOOLS = ["read_text_file", "write_file", "edit_file", "list_directory"];
+
+/**
+ * A fuller set for models with room for it. search_files in particular is what
+ * turns "has file access" into "can actually find things" — without it an agent
+ * has to guess filenames.
+ */
+export const CAPABLE_FS_TOOLS = [
+  ...CORE_FS_TOOLS,
+  "read_multiple_files",
+  "search_files",
+  "directory_tree",
+  "get_file_info",
+  "create_directory",
+  "move_file",
+];
+
+export { CORE_FS_TOOLS };
 
 export function filesystemServer(id: string, dir: string): McpServerConfig {
   fs.mkdirSync(dir, { recursive: true });
