@@ -30,6 +30,9 @@ export interface WorktreeHandle {
   branch: string;
   repoDir: string;
   defaultBranch: string;
+  /** The commit the branch started from, so "did anything happen" can be asked
+   * of the branch rather than of the index. */
+  baseSha: string;
   /** node_modules symlinks made for this run, removed before anything is
    * committed — a linked dependency tree is scaffolding, not a change. */
   links: string[];
@@ -193,8 +196,9 @@ export async function openWorktree(
   await git(repoDir, "worktree", "prune").catch(() => {});
   await git(repoDir, "worktree", "add", "--quiet", "-b", branch, dir, base);
   const links = linkDependencies(repoDir, dir);
+  const baseSha = await git(dir, "rev-parse", "HEAD");
 
-  return { dir, branch, repoDir, defaultBranch, links };
+  return { dir, branch, repoDir, defaultBranch, baseSha, links };
 }
 
 /**
@@ -221,16 +225,28 @@ export async function finishWorktree(
 
   await git(dir, "add", "-A");
   const staged = await git(dir, "diff", "--cached", "--name-only");
-  const filesChanged = staged ? staged.split("\n").length : 0;
 
-  if (!filesChanged) {
+  // An agent running with permissions skipped has git too, and will often stage
+  // and commit its own work — one wrote a test file, committed it, and left the
+  // index clean. Treating "nothing staged" as "nothing happened" then deleted
+  // the worktree with the commit still on it. Ask the branch, not the index.
+  const ownCommits = await git(dir, "rev-list", "--count", `${handle.baseSha}..HEAD`);
+  const agentCommitted = Number(ownCommits) > 0;
+
+  if (!staged && !agentCommitted) {
     await removeWorktree(handle);
     return { branch, pushed: false, filesChanged: 0, empty: true };
   }
 
-  const subject = summary.split("\n")[0].slice(0, 72) || "Unattended agent run";
-  await git(dir, "-c", "user.name=Agent Console", "-c", "user.email=agent@localhost", "commit",
-    "--quiet", "-m", subject, "-m", summary.slice(0, 4000));
+  if (staged) {
+    const subject = summary.split("\n")[0].slice(0, 72) || "Unattended agent run";
+    await git(dir, "-c", "user.name=Agent Console", "-c", "user.email=agent@localhost", "commit",
+      "--quiet", "-m", subject, "-m", summary.slice(0, 4000));
+  }
+
+  // Count against the base so the total reflects the agent's own commits too.
+  const changed = await git(dir, "diff", "--name-only", `${handle.baseSha}..HEAD`);
+  const filesChanged = changed ? changed.split("\n").length : 0;
 
   try {
     await git(dir, "push", "--quiet", "-u", "origin", branch);

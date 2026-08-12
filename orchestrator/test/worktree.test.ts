@@ -141,6 +141,42 @@ describe("finishing a run", () => {
     expect(bare("branch", "--list", result.branch)).toBe("");
   });
 
+  it("pushes work the agent committed itself, with a clean index", async () => {
+    // An agent with permissions skipped has git too. One staged and committed its
+    // own test file, leaving nothing in the index; "nothing staged" was read as
+    // "nothing happened" and the worktree was deleted with the commit on it.
+    const handle = (await openWorktree(repo, "skeptic", "add tests"))!;
+    fs.writeFileSync(path.join(handle.dir, "test_kelly.py"), "def test(): pass\n");
+    git(handle.dir, "-c", "user.email=a@b", "-c", "user.name=Agent", "add", "test_kelly.py");
+    git(handle.dir, "-c", "user.email=a@b", "-c", "user.name=Agent", "commit", "--quiet",
+      "-m", "Add unit tests for kelly stake sizing");
+    expect(git(handle.dir, "status", "--porcelain")).toBe("");
+
+    const result = await finishWorktree(handle, "Added tests");
+
+    expect(result.empty).toBe(false);
+    expect(result.pushed).toBe(true);
+    expect(result.filesChanged).toBe(1);
+    // The agent's own commit message survives rather than being rewritten.
+    expect(bare("log", "-1", "--format=%s", result.branch)).toBe(
+      "Add unit tests for kelly stake sizing"
+    );
+  });
+
+  it("pushes both the agent's commit and anything it left uncommitted", async () => {
+    const handle = (await openWorktree(repo, "skeptic", "mixed work"))!;
+    fs.writeFileSync(path.join(handle.dir, "committed.py"), "x = 1\n");
+    git(handle.dir, "-c", "user.email=a@b", "-c", "user.name=Agent", "add", "committed.py");
+    git(handle.dir, "-c", "user.email=a@b", "-c", "user.name=Agent", "commit", "--quiet", "-m", "first");
+    fs.writeFileSync(path.join(handle.dir, "leftover.py"), "y = 2\n");
+
+    const result = await finishWorktree(handle, "Mixed work");
+    expect(result.pushed).toBe(true);
+    expect(result.filesChanged).toBe(2);
+    const files = bare("diff", "--name-only", `main..${result.branch}`).split("\n").sort();
+    expect(files).toEqual(["committed.py", "leftover.py"]);
+  });
+
   it("pushes a branch and builds a compare link", async () => {
     // A GitHub remote is needed for the link; the bare repo stands in for push.
     git(repo, "remote", "set-url", "--push", "origin", origin);

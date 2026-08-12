@@ -189,6 +189,19 @@ addColumn("todos", "dispatched_at", `TEXT`);
 // matters, so record when a decision actually arrived.
 addColumn("approvals", "decided_at", `TEXT`);
 
+// A task is only ever 'running' inside a live process, so any row still marked
+// running at startup belongs to a process that died mid-task. Nothing else ever
+// reconciles them: they sat in the Digest as work in flight forever, and under
+// launchd — which restarts on crash by design — they accumulate. Interrupted is
+// not the same as failed, so say which it was.
+db.exec(`
+  UPDATE tasks
+  SET status = 'error',
+      error = COALESCE(error, 'Interrupted: the orchestrator restarted while this task was running'),
+      finished_at = datetime('now')
+  WHERE status = 'running'
+`);
+
 // Routines used to run at "the first tick at or after this local hour"; carry
 // that intent over to the equivalent daily cron before the column disappears.
 if (columns("routines").includes("earliest_hour")) {
