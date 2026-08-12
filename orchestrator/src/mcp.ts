@@ -128,7 +128,19 @@ function secretArgument(args: Record<string, unknown>): string | undefined {
 
 // The lean set that covers day-to-day file work; the server's other 10 tools
 // (trees, media, batch reads, metadata) cost far more context than they earn.
-const CORE_FS_TOOLS = ["read_text_file", "write_file", "edit_file", "list_directory"];
+/**
+ * list_directory_with_sizes rather than list_directory: it costs 37 more tokens
+ * of spec and answers size questions outright. Without it a small model has to
+ * read whole files to compare them, which is exactly what it has no room for —
+ * an agent asked which of four files was longest read all four, had each one
+ * truncated on arrival, and confidently named the wrong one.
+ */
+const CORE_FS_TOOLS = [
+  "read_text_file",
+  "write_file",
+  "edit_file",
+  "list_directory_with_sizes",
+];
 
 /**
  * A fuller set for models with room for it. search_files in particular is what
@@ -137,6 +149,7 @@ const CORE_FS_TOOLS = ["read_text_file", "write_file", "edit_file", "list_direct
  */
 export const CAPABLE_FS_TOOLS = [
   ...CORE_FS_TOOLS,
+  "list_directory",
   "read_multiple_files",
   "search_files",
   "directory_tree",
@@ -157,8 +170,8 @@ export function filesystemServer(id: string, dir: string): McpServerConfig {
   };
 }
 
-export function nodeServer(id: string, scriptPath: string): McpServerConfig {
-  return { id, command: "node", args: [scriptPath] };
+export function nodeServer(id: string, scriptPath: string, extraArgs: string[] = []): McpServerConfig {
+  return { id, command: "node", args: [scriptPath, ...extraArgs] };
 }
 
 /**
@@ -167,7 +180,9 @@ export function nodeServer(id: string, scriptPath: string): McpServerConfig {
  */
 export type McpServerSpec =
   | { id: string; kind: "filesystem"; dir: string; onlyTools?: string[] }
-  | { id: string; kind: "node"; script: string }
+  // args are appended after the script, e.g. the workspace directory a
+  // per-agent server should be scoped to.
+  | { id: string; kind: "node"; script: string; args?: string[] }
   | { id: string; kind: "command"; command: string; args?: string[]; onlyTools?: string[] }
   | { id: string; kind: "browser"; cdpEndpoint?: string; onlyTools?: string[] };
 
@@ -207,7 +222,7 @@ export function resolveServer(spec: McpServerSpec): McpServerConfig {
       return spec.onlyTools?.length ? { ...server, onlyTools: spec.onlyTools } : server;
     }
     case "node":
-      return nodeServer(spec.id, spec.script);
+      return nodeServer(spec.id, spec.script, spec.args ?? []);
     case "command":
       return {
         id: spec.id,

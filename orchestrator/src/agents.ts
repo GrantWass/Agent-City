@@ -224,6 +224,42 @@ const VERBATIM_TOOL_ROUNDS = 2;
  * model believing it read the whole thing — which is how an agent comparing four
  * files confidently names the wrong one after the first was clipped.
  */
+/**
+ * A result too big for the window on arrival. Silent truncation is what makes a
+ * model report line counts for a file it only half read, so name the cut and the
+ * way out: the filesystem server's reads take `head`/`tail`, and searches narrow.
+ */
+function countLines(text: string): number {
+  return text ? text.split("\n").length : 0;
+}
+
+/**
+ * Concrete beats generic here: told only that output "was trimmed", a model
+ * notices the part it wanted is missing and then guesses anyway. Told it saw
+ * 120 of 880 lines and that `head` takes a number, it has something to do.
+ */
+function oversizeNote(original: string, kept: string): string {
+  const total = countLines(original);
+  const shown = countLines(kept);
+  const suggestion = Math.min(total, Math.max(shown * 3, shown + 200));
+  return (
+    `\n…[showing the first ${shown} of ${total} lines; the rest did not fit. This is ` +
+    `INCOMPLETE — do not describe this file's length, ending, or anything you have ` +
+    `not seen. If what you need is not above, call the same tool again with a range: ` +
+    `head: ${suggestion} reads further from the top, and tail: ${suggestion} reads ` +
+    `from the bottom.]`
+  );
+}
+
+/** Tokens held back from a result's allowance so the note itself always fits. */
+const OVERSIZE_NOTE_TOKENS = 100;
+
+/** Caps one tool result on arrival, telling the model what it is missing. */
+export function capToolResult(output: string, cap: number, modelName: string): string {
+  const kept = trimToTokenBudget(output, Math.max(100, cap - OVERSIZE_NOTE_TOKENS), modelName, "");
+  return kept === output ? output : kept + oversizeNote(output, kept);
+}
+
 const STALE_TOOL_MARKER =
   "\n…[this earlier tool result was shortened to make room. If your answer depends " +
   "on its full contents, call the tool again rather than relying on what is left here.]";
@@ -848,7 +884,7 @@ async function execTask(
         toolResultRound.set(conversation.length, round);
         conversation.push({
           role: "tool",
-          content: trimToTokenBudget(output, singleResultCap, activeModel),
+          content: capToolResult(output, singleResultCap, activeModel),
           toolCallId: call.id,
         });
       }

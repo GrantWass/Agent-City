@@ -61,8 +61,10 @@ npx tsc -b --noEmit                      # in frontend/
   UI-editable form; `onlyTools` allowlists keep tool specs small. The `browser`
   kind resolves to `@playwright/mcp` pointed at the user's own Chrome over CDP —
   supported but attached to no agent by default; prefer an API or CLI.
-- `orchestrator/integrations/` — `canvas.js`, `web.js` (keyless `fetch_url` /
-  `search_web`, ~300 tokens a call) for agents too small for a real browser, and
+- `orchestrator/integrations/` — `canvas.js`, `grep.js` (`search_text` over a
+  workspace, attached automatically by `chatServers` and scoped by argv, since
+  the filesystem server's `search_files` matches names not contents), `web.js`
+  (keyless `fetch_url` / `search_web`, ~300 tokens a call), and
   `aws-cost.js` (read-only spend via the local `aws` CLI — `execFile` with a
   fixed argv, never a shell, and rendered summaries rather than Cost Explorer's
   JSON so a 16k local model can consume them; each query bills $0.01).
@@ -102,6 +104,12 @@ npx tsc -b --noEmit                      # in frontend/
   would have fit costs a correct answer, as an agent comparing four files proved.
   Budget the fixed costs (system prompt, tool specs) by measuring them, not by
   percentage: the guessed split had a 16k model pruning at 7k.
+- When a small model can't answer, suspect the tool set before the window. Asked
+  which of four files was longest, qwen3:8b read all four (truncated, wrong);
+  given `list_directory_with_sizes` it answers in one call. Asked what a function
+  deep in a 34KB file returns, it can't page there — `search_text` returns the
+  answer with surrounding lines in ~160 tokens. Small models do not reliably take
+  a second hop, so a tool should answer in one call rather than point at one.
 - Context discipline is a core design value: the local model is small (qwen3:8b),
   so keep system prompts lean and tool lists allowlisted. Concretely: a full
   `browser_snapshot` is ~9k tokens and the 24 Playwright tool specs ~4.6k, so the

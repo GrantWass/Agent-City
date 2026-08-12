@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pruneToolResults } from "../src/agents.js";
+import { capToolResult, pruneToolResults } from "../src/agents.js";
 import { estimateTokens } from "../src/tokenizer.js";
 import type { ChatMessage } from "../src/backends/index.js";
 
@@ -90,5 +90,33 @@ describe("pruneToolResults", () => {
     const { conversation, roundOf } = transcript();
     pruneToolResults(conversation, roundOf, 9, { ...OPTIONS, ceiling: 10 });
     expect(conversation[2].content).toBe(BIG);
+  });
+});
+
+describe("capToolResult", () => {
+  const FILE = Array.from({ length: 880 }, (_, i) => `line ${i + 1} of source code`).join("\n");
+
+  it("leaves a result that fits untouched", () => {
+    expect(capToolResult("small output", 2000, "qwen3:8b")).toBe("small output");
+  });
+
+  it("reports how much of the output the model is actually seeing", () => {
+    const capped = capToolResult(FILE, 500, "qwen3:8b");
+    expect(capped).toMatch(/showing the first \d+ of 880 lines/);
+    expect(capped).toContain("INCOMPLETE");
+    // The way out has to be a number the model can pass straight back.
+    expect(capped).toMatch(/head: \d+/);
+  });
+
+  it("keeps the whole result within its allowance, note included", () => {
+    const capped = capToolResult(FILE, 500, "qwen3:8b");
+    expect(estimateTokens(capped, "qwen3:8b")).toBeLessThanOrEqual(500);
+  });
+
+  it("never suggests reading past the end of the output", () => {
+    const short = Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n");
+    const capped = capToolResult(short, 110, "qwen3:8b");
+    const suggested = Number(capped.match(/head: (\d+)/)![1]);
+    expect(suggested).toBeLessThanOrEqual(40);
   });
 });

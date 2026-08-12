@@ -108,11 +108,12 @@ describe("workspace file access", () => {
     const ws = chatServers(getAgent("ws-c")!).find((s) => s.id === "workspace-ws-c")!;
     expect(ws.args).toContain("/tmp/ws-c-test");
     // Keeps the lean tool set; 14 filesystem tools would swamp a small model.
+    // Listing carries sizes so size questions never require reading files.
     expect(ws.onlyTools).toEqual([
       "read_text_file",
       "write_file",
       "edit_file",
-      "list_directory",
+      "list_directory_with_sizes",
     ]);
   });
 
@@ -123,18 +124,43 @@ describe("workspace file access", () => {
       mcpServerSpecs: [{ id: "canvas", kind: "node", script: "/tmp/canvas.js" }],
     });
     const ids = chatServers(getAgent("ws-d")!).map((s) => s.id);
-    expect(ids).toEqual(["workspace-ws-d", "canvas"]);
+    expect(ids).toEqual(["search-ws-d", "workspace-ws-d", "canvas"]);
   });
 
   it("gives each agent its own workspace server id", () => {
     createAgent({ id: "ws-e", workspaceDir: "/tmp/ws-e-test" });
     createAgent({ id: "ws-f", workspaceDir: "/tmp/ws-f-test" });
-    const e = chatServers(getAgent("ws-e")!)[0];
-    const f = chatServers(getAgent("ws-f")!)[0];
+    const e = chatServers(getAgent("ws-e")!).find((s) => s.id === "workspace-ws-e")!;
+    const f = chatServers(getAgent("ws-f")!).find((s) => s.id === "workspace-ws-f")!;
     // A shared id would let the MCP client cache serve one agent the other's
     // directory, which is a cross-agent read.
     expect(e.id).not.toBe(f.id);
     expect(e.args).toContain("/tmp/ws-e-test");
     expect(f.args).toContain("/tmp/ws-f-test");
+  });
+});
+
+describe("workspace content search", () => {
+  it("attaches a grep server scoped to the workspace", () => {
+    createAgent({ id: "ws-g", workspaceDir: "/tmp/ws-g-test" });
+    const search = chatServers(getAgent("ws-g")!).find((s) => s.id === "search-ws-g")!;
+    expect(search).toBeTruthy();
+    // The directory is passed as an argument, so one agent cannot grep another's.
+    expect(search.args).toContain("/tmp/ws-g-test");
+    expect(search.args.some((a) => a.endsWith("grep.js"))).toBe(true);
+  });
+
+  it("gives each agent its own search server, scoped to its own directory", () => {
+    createAgent({ id: "ws-h", workspaceDir: "/tmp/ws-h-test" });
+    createAgent({ id: "ws-i", workspaceDir: "/tmp/ws-i-test" });
+    const h = chatServers(getAgent("ws-h")!).find((s) => s.id === "search-ws-h")!;
+    const i = chatServers(getAgent("ws-i")!).find((s) => s.id === "search-ws-i")!;
+    expect(h.args).toContain("/tmp/ws-h-test");
+    expect(i.args).toContain("/tmp/ws-i-test");
+  });
+
+  it("adds no search server when there is no workspace", () => {
+    createAgent({ id: "ws-j" });
+    expect(chatServers(getAgent("ws-j")!)).toEqual([]);
   });
 });

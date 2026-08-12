@@ -131,11 +131,29 @@ export function chatServers(agent: AgentDef): McpServerConfig[] {
   if (!servers.some((s) => s.id === id)) {
     servers.unshift(resolveServer({ id, kind: "filesystem", dir, onlyTools: workspaceTools(agent) }));
   }
+  // Content search rides along with every workspace. Without it the only way to
+  // find something is to read whole files, which is precisely what a small model
+  // cannot afford — one grep costs tens of tokens where a read costs thousands.
+  const searchId = searchServerId(agent.id);
+  if (!servers.some((s) => s.id === searchId)) {
+    servers.unshift(
+      resolveServer({
+        id: searchId,
+        kind: "node",
+        script: path.join(INTEGRATIONS_DIR, "grep.js"),
+        args: [dir],
+      })
+    );
+  }
   return servers;
 }
 
 export function workspaceServerId(agentId: string): string {
   return `workspace-${agentId}`;
+}
+
+export function searchServerId(agentId: string): string {
+  return `search-${agentId}`;
 }
 
 /**

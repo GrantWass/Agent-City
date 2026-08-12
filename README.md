@@ -119,6 +119,10 @@ button. Nothing requires typing a path.
 Shipped integrations:
 
 - **Web** — `fetch_url` and `search_web`, keyless, ~300 tokens a call
+- **Search** — `search_text` greps a workspace and returns matches with the lines
+  around them. Attached automatically whenever an agent has a workspace directory,
+  and scoped to it. This is what makes file work viable on a local model: finding
+  a function costs ~160 tokens instead of reading a 34KB file that gets truncated
 - **Canvas** — courses, assignments, deadlines, missing submissions
 - **AWS costs** — read-only spend by service through your configured `aws` CLI
   profile. No keys are stored here; it shells out to `aws` with a fixed argv and
