@@ -36,6 +36,10 @@ const BUILT_IN_TOOLS: Record<string, { label: string; help: string }> = {
     label: "Apply directives",
     help: "Act on REGISTER_TOOL: and TODO: lines in its own replies",
   },
+  unattended: {
+    label: "Run unattended (opens a PR)",
+    help: "Skips permission prompts so scheduled runs don't stall — work happens in a throwaway git worktree and lands on a branch, never your checkout",
+  },
 };
 
 type Check = { state: "idle" | "testing" | "done"; ok?: boolean; message?: string };

@@ -19,6 +19,12 @@ export interface ClaudeCodeOptions {
   sessionId?: string;
   /** MCP servers to expose to the CLI, keyed by server name. */
   mcpServers?: Record<string, { command: string; args: string[] }>;
+  /**
+   * Skip permission prompts entirely, so a scheduled run is not waiting on a
+   * human who is asleep. Only ever set when `cwd` is a throwaway worktree — see
+   * the `unattended` capability in roster.ts for why the two travel together.
+   */
+  skipPermissions?: boolean;
 }
 
 export function runClaudeCode(
@@ -31,15 +37,12 @@ export function runClaudeCode(
   // edits; Bash is not hard-sandboxed, so keep task scope in mind.
   const allowed = ["Bash", "WebFetch", "WebSearch"];
 
-  const { sessionId, mcpServers } = options;
-  const args = [
-    "-p",
-    prompt,
-    "--output-format",
-    "json",
-    "--permission-mode",
-    "acceptEdits",
-  ];
+  const { sessionId, mcpServers, skipPermissions } = options;
+  const args = ["-p", prompt, "--output-format", "json"];
+  // Pass one or the other: --dangerously-skip-permissions is the same grant as
+  // --permission-mode bypassPermissions, and sending both says nothing extra.
+  if (skipPermissions) args.push("--dangerously-skip-permissions");
+  else args.push("--permission-mode", "acceptEdits");
 
   if (mcpServers && Object.keys(mcpServers).length) {
     args.push("--mcp-config", JSON.stringify({ mcpServers }));

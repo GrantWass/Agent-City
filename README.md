@@ -111,6 +111,7 @@ behavior is configuration rather than a hardcoded agent id:
 - **Manage todos** — complete and assign items; best kept on a single agent
 - **Build new tools** — write tool servers and attach them to other agents
 - **Apply directives** — act on `REGISTER_TOOL:` / `TODO:` lines in its replies
+- **Run unattended** — for scheduled coding work, see below
 
 **Connected tools** are MCP servers picked from a list — the shipped integrations,
 anything an agent has built, or a custom command — each with a Test connection
@@ -140,6 +141,57 @@ Credential files are refused regardless of workspace — `.env`, `.creds*`,
 `.netrc`, `id_rsa`, `*.pem`, `secrets.*` and similar. Directory listings still
 show the names; only the contents are blocked. This applies to the MCP tool path;
 claude-code agents use the CLI's own permission system instead.
+
+## Unattended coding runs
+
+A scheduled coding agent has a problem the approval tray cannot solve: a write
+that pauses for permission at 3am waits ten minutes for a human who is asleep,
+then carries on having written nothing. The **Run unattended** capability fixes
+that by removing the prompt — and, in the same flag, removing the thing that made
+the prompt necessary.
+
+An unattended run happens in a **throwaway git worktree** branched from
+`origin`'s default branch, never in your checkout:
+
+- Your working tree is untouched, so uncommitted work stays uncommitted. This
+  matters more than it sounds — every repo tested here had work in progress
+  sitting in it, and "commit what changed" would have filed it as the agent's.
+- The agent starts from what is actually shipped, not from a half-finished local
+  state.
+- Whatever it writes is committed to `agents/<agent>/<timestamp>-<task>`, pushed,
+  and the task result comes back with a link that opens the PR. A run that
+  changed nothing pushes nothing.
+- A failed push keeps the worktree so the work is recoverable by hand.
+- `node_modules` is symlinked in from your checkout so the agent can build
+  without a per-run install, and removed again before anything is committed.
+
+The two halves are deliberately one flag. Skipping permissions *without* the
+isolation is the combination that loses work, so the UI does not offer it.
+
+### Keeping it running
+
+`npm run dev` dies with its terminal, and a routine only fires if the process is
+alive. Install the orchestrator as a launchd user agent instead:
+
+```sh
+bash orchestrator/scripts/install-service.sh            # install and start
+bash orchestrator/scripts/install-service.sh --remove   # uninstall
+```
+
+It restarts on crash, starts at login, and logs to
+`~/Library/Logs/agent-console/`. launchd starts processes with a nearly empty
+PATH, so the script resolves `node` and `claude` at install time and pins them
+into the plist — a PATH that works in your shell is not in scope there. After
+changing orchestrator code, rebuild and restart:
+
+```sh
+npm run build --workspace orchestrator
+launchctl kickstart -k gui/$(id -u)/com.agentconsole.orchestrator
+```
+
+Routines missed while the machine was asleep still fire once it wakes, so
+disabling sleep is optional — it only controls whether an overnight run happens
+on time or late.
 
 ## Prerequisites
 

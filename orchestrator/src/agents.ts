@@ -20,6 +20,13 @@ import {
   setSummaryState,
 } from "./conversations.js";
 import { runClaudeCode } from "./backends/claude-code.js";
+import {
+  describeResult,
+  finishWorktree,
+  openWorktree,
+  removeWorktree,
+  type WorktreeHandle,
+} from "./worktree.js";
 import { callTool, disconnectServer, listTools, nodeServer } from "./mcp.js";
 import {
   agentServers,
@@ -655,10 +662,16 @@ async function execTask(
   maybeSetTitle(conversationId, taskText);
 
   if (agent.modelBackend === "claude-code") {
+    const unattended = hasCapability(agent, "unattended");
+    let worktree: WorktreeHandle | null = null;
     try {
-      const workspace = agentWorkspace(agent);
-      fs.mkdirSync(workspace, { recursive: true });
-      const previousSession = getClaudeSessionId(conversationId);
+      const repo = agentWorkspace(agent);
+      fs.mkdirSync(repo, { recursive: true });
+      if (unattended) worktree = await openWorktree(repo, agentId, taskText);
+      const workspace = worktree?.dir ?? repo;
+      // An unattended run gets a fresh worktree every time, so a resumed session
+      // would carry a cwd that no longer exists. Start clean instead.
+      const previousSession = worktree ? null : getClaudeSessionId(conversationId);
       // Standing instructions only need to open a session; resumed sessions
       // already have them, so don't burn tokens repeating the template.
       const prompt =
@@ -673,6 +686,8 @@ async function execTask(
       const { result, sessionId, usage } = await runClaudeCode(prompt, workspace, {
         sessionId: previousSession ?? undefined,
         mcpServers,
+        // Safe only because `workspace` is a throwaway worktree when this is set.
+        skipPermissions: Boolean(worktree),
       });
       if (sessionId) setClaudeSessionId(conversationId, sessionId);
       if (usage) {
@@ -686,13 +701,19 @@ async function execTask(
           costUsd: usage.costUsd,
         });
       }
-      const finalResult = hasCapability(agent, "directives")
+      const applied = hasCapability(agent, "directives")
         ? await applyDirectives(result, agentId)
         : result;
+      // Commit and push before reporting, so the result carries the PR link.
+      const finalResult = worktree
+        ? applied + describeResult(await finishWorktree(worktree, `${taskText}\n\n${applied}`))
+        : applied;
       logMessage(agentId, conversationId, "assistant", finalResult);
       setAgentStatus(agentId, "idle");
       return finalResult;
     } catch (err) {
+      // A failed run leaves nothing behind; the branch only exists if it worked.
+      if (worktree) await removeWorktree(worktree);
       if (!isNetworkError(err)) {
         logMessage(agentId, conversationId, "assistant", `⚠️ Task failed: ${(err as Error).message}`);
         setAgentStatus(agentId, "error");

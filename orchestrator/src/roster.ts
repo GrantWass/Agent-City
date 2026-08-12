@@ -19,8 +19,22 @@ export const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 /**
  * Capability flags gate the built-in tools an agent is offered. They exist so the
  * behaviour that used to be hardcoded to specific agent ids is a checkbox instead.
+ *
+ * `unattended` is the one flag that grants rather than gates: a claude-code agent
+ * that has it runs with permission prompts skipped, so it can work through a
+ * schedule with nobody awake to answer. The isolation is not separable from that
+ * grant — the same flag puts the run in a throwaway git worktree branched off
+ * origin, so the blast radius of an unsupervised edit is a branch, never the
+ * user's checkout. Do not split these into two flags; skipping permissions
+ * without the worktree is the combination that loses work.
  */
-export const CAPABILITIES = ["toolsmith", "todos", "todos-owner", "directives"] as const;
+export const CAPABILITIES = [
+  "toolsmith",
+  "todos",
+  "todos-owner",
+  "directives",
+  "unattended",
+] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 
 export type BackendChoice = BackendId | "claude-code";

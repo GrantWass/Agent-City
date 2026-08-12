@@ -47,6 +47,10 @@ npx tsc -b --noEmit                      # in frontend/
 - `orchestrator/src/usage.ts` — per-call token and cost accounting. Backends
   report real usage (Ollama eval counts, DeepSeek `usage`, the Claude Code CLI's
   `total_cost_usd`); unknown models are recorded as free rather than guessed at.
+- `orchestrator/src/worktree.ts` — isolation for the `unattended` capability.
+  Branches off `origin/<default>` into a throwaway git worktree, runs the agent
+  there, then commits, pushes and returns a GitHub compare link. Worktrees share
+  the object store, so this is cheap even against a 15GB history.
 - `orchestrator/src/validate.ts` — config-time checks: start an MCP server and
   list its tools, or stat a workspace directory.
 - `orchestrator/src/conversations.ts` — conversations, rolling summaries, FTS5
@@ -91,6 +95,16 @@ npx tsc -b --noEmit                      # in frontend/
 - Approval gates writes only; everything else runs unprompted. An unanswered
   request resolves as `timed_out`, which is not a denial and must never be
   recorded as one — routines run while the user is asleep.
+- The approval tray never sees a claude-code agent: that backend runs the CLI
+  with its own permission system (`acceptEdits`, or `--dangerously-skip-permissions`
+  under `unattended`). The tray protects the chat backends only. Don't reason
+  about a claude-code agent's blast radius in terms of approvals.
+- `unattended` grants skipped permissions *and* worktree isolation, and the two
+  must not be split. Every real workspace here had uncommitted work in it, so an
+  agent committing "what changed" in the user's checkout would file their
+  work-in-progress as its own. Anything that runs on a schedule needs this flag,
+  because an approval nobody answers just burns ten minutes and then proceeds
+  without the write.
 - Verify before finishing: typecheck what you touched; run the orchestrator test
   suite for orchestrator changes. For user-facing behavior, drive the real app
   (curl the API, Playwright screenshots) rather than trusting types — CORS,
