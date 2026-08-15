@@ -168,6 +168,20 @@ export function setClaudeSessionId(conversationId: number, sessionId: string) {
   );
 }
 
+export function getCodexSessionId(conversationId: number): string | null {
+  const row = db
+    .prepare(`SELECT codex_session_id FROM conversations WHERE id = ?`)
+    .get(conversationId) as { codex_session_id: string | null } | undefined;
+  return row?.codex_session_id ?? null;
+}
+
+export function setCodexSessionId(conversationId: number, sessionId: string) {
+  db.prepare(`UPDATE conversations SET codex_session_id = ? WHERE id = ?`).run(
+    sessionId,
+    conversationId
+  );
+}
+
 export function maybeSetTitle(conversationId: number, firstMessage: string) {
   const row = db
     .prepare(`SELECT title FROM conversations WHERE id = ?`)

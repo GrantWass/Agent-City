@@ -115,6 +115,19 @@ export function failDispatchedTodo(id: number, message: string) {
   emitEvent({ type: "todos" });
 }
 
+/** Reconnect durable task outcomes to todos after a process restart. */
+export function reconcileDispatchedTodos() {
+  const rows = db.prepare(
+    `SELECT td.id,t.status,t.result,t.error FROM todos td
+     JOIN tasks t ON t.id=td.task_id
+     WHERE td.status='in_progress' AND t.status IN ('done','error','cancelled')`
+  ).all() as { id: number; status: string; result: string | null; error: string | null }[];
+  for (const row of rows) {
+    if (row.status === "done") completeDispatchedTodo(row.id, row.result ?? "Completed");
+    else failDispatchedTodo(row.id, row.error ?? `Task ${row.status}`);
+  }
+}
+
 export interface TodoInput {
   text?: string;
   notes?: string;

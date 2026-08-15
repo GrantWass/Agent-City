@@ -36,6 +36,7 @@ export interface Agent {
   modelBackend: string;
   model: string;
   workspaceDir: string | null;
+  projectId: string | null;
   mcpServerSpecs: McpServerSpec[];
   capabilities: string[];
   autoApprove: string[];
@@ -121,7 +122,8 @@ export interface Digest {
   since: string;
   hours: number;
   routines: {
-    id: string;
+    id: number;
+    routine_id: string | null;
     title: string;
     agent_id: string;
     last_run_at: string | null;
@@ -173,6 +175,68 @@ export interface ToolServerOption {
 
 export const fetchToolServers = () => request<ToolServerOption[]>("/tool-servers");
 
+// ---- Control plane -----------------------------------------------------------
+
+export interface Project {
+  id: string;
+  name: string;
+  workspace_dir: string;
+  github_repo: string | null;
+  category: string;
+  risk_level: string;
+  validation_commands: string;
+  protected_paths: string;
+  auto_pr: number;
+  max_concurrent_workflows: number;
+  daily_budget_usd: number;
+  enabled: number;
+}
+
+export interface WorkflowRun {
+  id: number;
+  workflow_type: string;
+  project_id: string | null;
+  routine_id: string | null;
+  status: string;
+  current_step: string | null;
+  error: string | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface ProviderHealth {
+  provider: string;
+  status: string;
+  unavailable_until: string | null;
+  failure_reason: string | null;
+  consecutive_failures: number;
+}
+
+export interface Incident {
+  incident_key: string;
+  title: string;
+  message: string;
+  severity: string;
+  status: string;
+  occurrence_count: number;
+  last_seen_at: string;
+}
+
+export interface WorkflowMetrics {
+  workflows: { status: string; count: number }[];
+  findings: { status: string; count: number; avg_confidence: number }[];
+  agents: { agent_id: string; findings: number; rejected: number; implemented: number }[];
+}
+
+export const fetchProjects = () => request<Project[]>("/projects");
+export const updateProjectRecord = (id: string, patch: Record<string, unknown>) =>
+  request<Project>(`/projects/${id}`, { method: "PATCH", body: body(patch) });
+export const fetchWorkflowRuns = () => request<WorkflowRun[]>("/workflows");
+export const fetchProviderHealth = () => request<ProviderHealth[]>("/provider-health");
+export const fetchIncidents = () => request<Incident[]>("/incidents");
+export const fetchWorkflowMetrics = (days = 30) => request<WorkflowMetrics>(`/workflow-metrics?days=${days}`);
+export const syncGithub = () => request<{ ok: true }>("/github/sync", { method: "POST" });
+
 // ---- Conversations -----------------------------------------------------------
 
 export interface AgentMessage {
@@ -206,11 +270,58 @@ export const deleteConversation = (agentId: string, conversationId: number) =>
 export const fetchConversationMessages = (agentId: string, conversationId: number) =>
   request<AgentMessage[]>(`/agents/${agentId}/conversations/${conversationId}/messages`);
 
-export const sendTask = (agentId: string, task: string) =>
+export interface TaskEnvelopeInput {
+  version: 1;
+  objective: string;
+  context: string[];
+  constraints: string[];
+  acceptanceCriteria: string[];
+  allowedActions: string[];
+  expectedArtifacts: string[];
+  projectId?: string | null;
+}
+
+export const sendTask = (agentId: string, task: string, envelope?: TaskEnvelopeInput) =>
   request<{ taskId: number }>(`/agents/${agentId}/tasks`, {
     method: "POST",
-    body: body({ task }),
+    body: body({ task, envelope }),
   }).then((r) => r.taskId);
+
+export interface DurableTask {
+  id: number;
+  agent_id: string;
+  conversation_id: number;
+  text: string;
+  status: "queued" | "starting" | "running" | "waiting_for_approval" | "done" | "error" | "cancelled";
+  result: string | null;
+  error: string | null;
+  attempt: number;
+  max_attempts: number;
+  warnings: string;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface TaskTrace {
+  id: number;
+  task_id: number;
+  agent_id: string;
+  event_type: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export const fetchTasks = (agentId?: string) =>
+  request<DurableTask[]>(`/tasks${agentId ? `?agentId=${encodeURIComponent(agentId)}` : ""}`);
+
+export const fetchTaskTraces = (taskId: number) =>
+  request<TaskTrace[]>(`/tasks/${taskId}/traces`);
+
+export const cancelTask = (taskId: number) =>
+  request<{ ok: true }>(`/tasks/${taskId}/cancel`, { method: "POST" });
+
+export const fetchTask = (taskId: number) => request<DurableTask>(`/tasks/${taskId}`);
 
 // ---- Todos -------------------------------------------------------------------
 
@@ -252,6 +363,52 @@ export const deleteTodo = (id: number) =>
 export const clearCompletedTodos = () =>
   request<{ removed: number }>("/todos/clear-completed", { method: "POST" });
 
+// ---- Knowledge ---------------------------------------------------------------
+
+export interface Finding {
+  id: number;
+  investigator_agent_id: string;
+  implementer_agent_id: string | null;
+  kind: string;
+  title: string;
+  summary: string;
+  evidence: string;
+  acceptance_criteria: string;
+  confidence: number;
+  auto_eligible: number;
+  status: string;
+  implementation_result: string | null;
+  pr_url: string | null;
+  created_at: string;
+}
+
+export interface Decision {
+  id: number;
+  title: string;
+  context: string;
+  decision: string;
+  rationale: string;
+  status: string;
+  created_at: string;
+}
+
+export interface Theme {
+  id: number;
+  title: string;
+  summary: string;
+  status: string;
+  occurrence_count: number;
+  last_seen_at: string;
+}
+
+export const fetchFindings = () => request<Finding[]>("/findings");
+export const fetchDecisions = () => request<Decision[]>("/decisions");
+export const fetchThemes = () => request<Theme[]>("/themes");
+export const updateFindingRecord = (
+  id: number,
+  patch: { status?: string; implementerAgentId?: string | null }
+) => request<Finding>(`/findings/${id}`, { method: "PATCH", body: body(patch) });
+
 // ---- Routines ----------------------------------------------------------------
 
 export interface Routine {
@@ -266,6 +423,10 @@ export interface Routine {
   last_run_at: string | null;
   last_status: string | null;
   last_result: string | null;
+  workflow: "standard" | "investigate";
+  implementer_agent_id: string | null;
+  auto_dispatch: number;
+  project_id: string | null;
 }
 
 export interface RoutineInput {
@@ -276,6 +437,10 @@ export interface RoutineInput {
   schedule?: string;
   freshConversation?: boolean;
   enabled?: boolean;
+  workflow?: "standard" | "investigate";
+  implementerAgentId?: string | null;
+  autoDispatch?: boolean;
+  projectId?: string | null;
 }
 
 export const fetchRoutines = () => request<Routine[]>("/routines");
@@ -342,7 +507,11 @@ export type AgentEvent =
   | { type: "roster" }
   | { type: "todos" }
   | { type: "routines" }
+  | { type: "knowledge" }
+  | { type: "control" }
   | { type: "usage"; agentId: string }
+  | { type: "tasks"; agentId?: string }
+  | { type: "trace"; taskId: number; agentId: string; eventType: string }
   | {
       type: "approval_requested";
       id: number;

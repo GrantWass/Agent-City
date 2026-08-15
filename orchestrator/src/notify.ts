@@ -6,7 +6,7 @@ const NTFY_TOPIC = process.env.NTFY_TOPIC ?? "";
 export async function notify(
   title: string,
   message: string,
-  opts: { priority?: "high" | "default"; tags?: string } = {}
+  opts: { priority?: "high" | "default"; tags?: string; click?: string } = {}
 ): Promise<void> {
   if (!NTFY_TOPIC) return;
   try {
@@ -16,6 +16,8 @@ export async function notify(
         Title: title,
         Priority: opts.priority ?? "default",
         Tags: opts.tags ?? "",
+        // Tapping the notification opens the PR instead of just the app.
+        ...(opts.click ? { Click: opts.click } : {}),
       },
       body: message.slice(0, 2000),
     });

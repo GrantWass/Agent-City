@@ -3,7 +3,8 @@ import Fastify from "fastify";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import { db } from "./db.js";
-import { getTask, restoreToolRegistrations, submitTask } from "./agents.js";
+import { restoreToolRegistrations, startTaskWorker } from "./agents.js";
+import { taskRoutes } from "./routes/tasks.js";
 import {
   CAPABILITIES,
   addAutoApprove,
@@ -56,9 +57,26 @@ import {
   getConversationMessages,
   listConversations,
 } from "./conversations.js";
+import {
+  addDecision,
+  linkTheme,
+  listDecisions,
+  listFindings,
+  listThemes,
+  updateFinding,
+} from "./findings.js";
+import { createProject, getProject, listProjects, syncProjectsFromAgents, updateProject, type ProjectInput } from "./projects.js";
+import { listIncidents, listProviderStates } from "./control.js";
+import { listWorkflowRuns, startWorkflowWorker, workflowMetrics } from "./workflows.js";
+import { startGithubSync, syncGithubPullRequests } from "./github.js";
+import { startTelegram } from "./telegram.js";
+import { buildDailyBriefing, sendDailyBriefing, startDailyBriefing } from "./briefing.js";
+import { queryActivity, type ActivityQuery, type ActivityScope } from "./activity.js";
 
 seedDefaults();
+syncProjectsFromAgents();
 restoreToolRegistrations();
+startTaskWorker();
 
 const app = Fastify({ logger: true });
 
@@ -69,6 +87,7 @@ await app.register(cors, {
   methods: ["GET", "HEAD", "POST", "PATCH", "DELETE", "OPTIONS"],
 });
 await app.register(websocket);
+await app.register(taskRoutes);
 
 // ---- Roster ------------------------------------------------------------------
 
@@ -78,7 +97,7 @@ app.get("/capabilities", async () => CAPABILITIES);
 
 app.get("/agents/categories", async () => listCategories());
 
-app.get("/backends", async () => [...Object.keys(BACKENDS), "claude-code"]);
+app.get("/backends", async () => [...Object.keys(BACKENDS), "claude-code", "codex-cli"]);
 
 // One flat list of concrete model choices; the backend rides along with each.
 app.get("/models", async () => listModels());
@@ -154,31 +173,6 @@ app.delete<{ Params: { id: string; cid: string } }>(
   }
 );
 
-// ---- Tasks -------------------------------------------------------------------
-
-app.post<{ Params: { id: string }; Body: { task: string } }>(
-  "/agents/:id/tasks",
-  async (req, reply) => {
-    const { task } = req.body ?? {};
-    if (!task || typeof task !== "string") {
-      return reply.code(400).send({ error: "Missing 'task' string in body" });
-    }
-    try {
-      // Returns immediately; the reply arrives over the WebSocket, and the task
-      // row is pollable for clients that reconnect.
-      return reply.code(202).send({ taskId: submitTask(req.params.id, task) });
-    } catch (err) {
-      return reply.code(400).send({ error: (err as Error).message });
-    }
-  }
-);
-
-app.get<{ Params: { id: string } }>("/tasks/:id", async (req, reply) => {
-  const task = getTask(Number(req.params.id));
-  if (!task) return reply.code(404).send({ error: "No such task" });
-  return task;
-});
-
 // ---- Approvals ---------------------------------------------------------------
 
 app.get("/approvals", async () => listPendingApprovals());
@@ -235,6 +229,79 @@ app.delete<{ Params: { id: string } }>("/todos/:id", async (req, reply) => {
 });
 
 app.post("/todos/clear-completed", async () => ({ removed: clearCompleted() }));
+
+// ---- Control plane -----------------------------------------------------------
+
+app.get("/projects", async () => listProjects());
+app.post<{ Body: ProjectInput }>("/projects", async (req, reply) => {
+  try { return reply.code(201).send(createProject(req.body ?? {})); }
+  catch (err) { return reply.code(400).send({ error: (err as Error).message }); }
+});
+app.patch<{ Params: { id: string }; Body: ProjectInput }>("/projects/:id", async (req, reply) => {
+  const project = updateProject(req.params.id, req.body ?? {});
+  return project ?? reply.code(404).send({ error: "No such project" });
+});
+app.get("/workflows", async () => listWorkflowRuns());
+app.get<{ Querystring: { days?: string } }>("/workflow-metrics", async (req) => workflowMetrics(Number(req.query.days ?? 30)));
+app.get("/provider-health", async () => listProviderStates());
+app.get<{ Querystring: Record<string, string | undefined> }>("/activity", async (req, reply) => {
+  try {
+    return queryActivity({
+      scope: String(req.query.scope ?? "tasks") as ActivityScope,
+      agentId: req.query.agentId, projectId: req.query.projectId,
+      start: req.query.start, end: req.query.end,
+      failuresOnly: req.query.failuresOnly === "true",
+      workflowRunId: req.query.workflowRunId ? Number(req.query.workflowRunId) : undefined,
+      limit: req.query.limit ? Number(req.query.limit) : undefined,
+    } satisfies ActivityQuery);
+  } catch (error) { return reply.code(400).send({ error: (error as Error).message }); }
+});
+app.get("/briefing/preview", async () => buildDailyBriefing());
+app.post("/briefing/send", async () => ({ sent: await sendDailyBriefing() }));
+app.get<{ Querystring: { status?: string } }>("/incidents", async (req) => listIncidents(req.query.status ?? "open"));
+app.post("/github/sync", async () => { await syncGithubPullRequests(); return { ok: true }; });
+app.get<{ Params: { id: string } }>("/projects/:id", async (req, reply) => getProject(req.params.id) ?? reply.code(404).send({ error: "No such project" }));
+
+// ---- Knowledge ---------------------------------------------------------------
+
+app.get<{ Querystring: { status?: string } }>("/findings", async (req) =>
+  listFindings(req.query.status)
+);
+
+app.patch<{ Params: { id: string }; Body: { status?: string; implementerAgentId?: string | null } }>(
+  "/findings/:id",
+  async (req, reply) => {
+    const patch: Parameters<typeof updateFinding>[1] = {};
+    if (req.body?.status !== undefined) patch.status = req.body.status as never;
+    if (req.body?.implementerAgentId !== undefined) {
+      patch.implementer_agent_id = req.body.implementerAgentId;
+    }
+    const finding = updateFinding(Number(req.params.id), patch);
+    if (!finding) return reply.code(404).send({ error: "No such finding" });
+    return finding;
+  }
+);
+
+app.get("/decisions", async () => listDecisions());
+app.post<{ Body: Parameters<typeof addDecision>[0] }>("/decisions", async (req, reply) => {
+  try {
+    return reply.code(201).send(addDecision(req.body));
+  } catch (err) {
+    return reply.code(400).send({ error: (err as Error).message });
+  }
+});
+
+app.get("/themes", async () => listThemes());
+app.post<{ Body: { title: string; summary?: string; findingId: number } }>(
+  "/themes/link",
+  async (req, reply) => {
+    try {
+      return linkTheme(req.body.title, req.body.summary ?? "", Number(req.body.findingId));
+    } catch (err) {
+      return reply.code(400).send({ error: (err as Error).message });
+    }
+  }
+);
 
 // ---- Routines ----------------------------------------------------------------
 
@@ -341,6 +408,10 @@ app.register(async (fastify) => {
 if (!process.env.ROUTINES_DISABLED) {
   startRoutines((msg) => app.log.info(msg));
 }
+startWorkflowWorker();
+startGithubSync();
+startTelegram((message) => app.log.info(message));
+startDailyBriefing((message) => app.log.info(message));
 
 // Conversations from routines that open a fresh thread would silt up the list
 // forever; keep the last two weeks.

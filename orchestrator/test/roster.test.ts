@@ -15,6 +15,8 @@ describe("roster CRUD", () => {
     const agent = createAgent({ id: "alpha", name: "Alpha", role: "tester" });
     expect(agent.id).toBe("alpha");
     expect(agent.enabled).toBe(true);
+    expect(agent.modelBackend).toBe("codex-cli");
+    expect(agent.model).toBe("codex");
     expect(agent.mcpServerSpecs).toEqual([]);
     expect(listAgents().map((a) => a.id)).toContain("alpha");
   });
@@ -107,13 +109,19 @@ describe("workspace file access", () => {
     createAgent({ id: "ws-c", workspaceDir: "/tmp/ws-c-test" });
     const ws = chatServers(getAgent("ws-c")!).find((s) => s.id === "workspace-ws-c")!;
     expect(ws.args).toContain("/tmp/ws-c-test");
-    // Keeps the lean tool set; 14 filesystem tools would swamp a small model.
-    // Listing carries sizes so size questions never require reading files.
+    // Codex gets the full workspace tool set.
     expect(ws.onlyTools).toEqual([
       "read_text_file",
       "write_file",
       "edit_file",
       "list_directory_with_sizes",
+      "list_directory",
+      "read_multiple_files",
+      "search_files",
+      "directory_tree",
+      "get_file_info",
+      "create_directory",
+      "move_file",
     ]);
   });
 

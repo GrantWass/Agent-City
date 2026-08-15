@@ -35,6 +35,7 @@ export interface ModelBackend {
     messages: ChatMessage[],
     system: string,
     model: string,
-    tools?: ToolSpec[]
+    tools?: ToolSpec[],
+    options?: { signal?: AbortSignal; maxOutputTokens?: number; thinking?: boolean }
   ): Promise<ChatResult>;
 }

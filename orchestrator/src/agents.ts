@@ -13,18 +13,20 @@ import {
   getA2AConversationId,
   getActiveConversationId,
   getClaudeSessionId,
-  getSummaryState,
+  getCodexSessionId,
   maybeSetTitle,
   searchHistory,
   setClaudeSessionId,
-  setSummaryState,
+  setCodexSessionId,
 } from "./conversations.js";
 import { runClaudeCode } from "./backends/claude-code.js";
+import { runCodexCli } from "./backends/codex-cli.js";
 import {
   describeResult,
   finishWorktree,
   openWorktree,
   removeWorktree,
+  validateWorktree,
   type WorktreeHandle,
 } from "./worktree.js";
 import { callTool, disconnectServer, listTools, nodeServer } from "./mcp.js";
@@ -52,13 +54,25 @@ import {
 } from "./todos.js";
 import {
   allocateBudget,
-  classifyMessageAge,
-  compressToTier,
   estimateTokens,
   getModelConfig,
-  trimToTokenBudget,
 } from "./tokenizer.js";
+import { notify } from "./notify.js";
 import { recordUsage } from "./usage.js";
+import { queryActivity, type ActivityScope } from "./activity.js";
+import {
+  executionResultSchema,
+  type ExecutionResult,
+} from "./contracts.js";
+import { traceTask } from "./traces.js";
+import { buildContext, capToolResult, MAX_TOOL_ROUNDS, pruneToolResults } from "./context.js";
+export { capToolResult, pruneToolResults } from "./context.js";
+import {
+  setTaskExecutor,
+  submitTask,
+  type ExecutionOptions,
+} from "./jobs.js";
+export { cancelTask, getTask, listTasks, startTaskWorker, submitTask } from "./jobs.js";
 
 fs.mkdirSync(MCP_SERVERS_DIR, { recursive: true });
 
@@ -123,18 +137,6 @@ function approvalReason(toolName: string, args: Record<string, unknown>): string
   return `Running ${toolName}`;
 }
 
-interface HistoryRow {
-  id: number;
-  role: "user" | "assistant";
-  content: string;
-}
-
-function getHistory(conversationId: number): HistoryRow[] {
-  return db
-    .prepare(`SELECT id, role, content FROM messages WHERE conversation_id = ? ORDER BY id ASC`)
-    .all(conversationId) as HistoryRow[];
-}
-
 // Local fallback when a cloud backend (DeepSeek, Claude Code) is unreachable.
 const FALLBACK_MODEL = "qwen3:8b";
 
@@ -153,166 +155,9 @@ export function isFallbackWorthy(err: unknown): boolean {
   return isNetworkError(err) || /API_KEY is not set/i.test(msg);
 }
 
-async function buildContext(
-  conversationId: number,
-  modelName: string,
-  chat: (messages: ChatMessage[], system: string) => Promise<{ content: string | null }>
-): Promise<{ history: ChatMessage[]; summary: string; used: number; budget: number }> {
-  const rows = getHistory(conversationId);
-  const budget = allocateBudget(modelName).conversationHistory;
-
-  // Newest-first fill, graded by age: recent turns verbatim, older ones clipped
-  // to their tier's cap before being measured. Without the grading a message one
-  // turn past the budget line is dropped whole however much of it would have fit.
-  const workingMemory: ChatMessage[] = [];
-  let tokensUsed = 0;
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const msg = rows[i];
-    const tier = classifyMessageAge(i, rows.length);
-    const content = compressToTier(msg.content, tier, budget, modelName);
-    // Archived turns are left to the rolling summary and recall_history.
-    if (content === null) break;
-    const tokens = estimateTokens(content, modelName);
-    if (tokensUsed + tokens > budget && workingMemory.length > 0) break;
-    workingMemory.unshift({ role: msg.role, content });
-    tokensUsed += tokens;
-  }
-
-  const state = getSummaryState(conversationId);
-  const startIndex = rows.length - workingMemory.length;
-  const unsummarized =
-    startIndex > 0 ? rows.slice(0, startIndex).filter((r) => r.id > state.summarizedThrough) : [];
-
-  let summary = state.summary;
-  if (unsummarized.length > 0) {
-    const transcript = unsummarized
-      .map((r) => `${r.role}: ${r.content.length > 500 ? r.content.slice(0, 500) + "…" : r.content}`)
-      .join("\n");
-    try {
-      const result = await chat(
-        [
-          {
-            role: "user",
-            content:
-              `Running summary of the conversation so far:\n${summary || "(none yet)"}\n\n` +
-              `New messages to fold in:\n${transcript}\n\n` +
-              "Rewrite the running summary to include the new messages. Keep every " +
-              "concrete fact, name, decision, and open question; stay under 250 words. " +
-              "Reply with only the summary text.",
-          },
-        ],
-        "You maintain concise, factual conversation summaries."
-      );
-      if (result.content) {
-        summary = result.content;
-        setSummaryState(conversationId, summary, rows[startIndex - 1]?.id ?? 0);
-      }
-    } catch {
-      // Summarization is best-effort; fall back to whatever summary we had.
-    }
-  }
-
-  return { history: workingMemory, summary, used: tokensUsed, budget };
-}
-
-const MAX_TOOL_ROUNDS = 6;
-
-/**
- * How many rounds of tool output stay verbatim. Everything a tool returns is
- * re-sent on every subsequent round, so six rounds of a directory listing or a
- * page fetch will bury the actual question — on a 16k local model it can fill
- * the window outright. Older results collapse to a stub the model can still see
- * it made the call, and re-run if it genuinely needs the detail again.
- */
-const VERBATIM_TOOL_ROUNDS = 2;
-
-/**
- * Says what was lost and how to get it back. A bare truncation mark leaves the
- * model believing it read the whole thing — which is how an agent comparing four
- * files confidently names the wrong one after the first was clipped.
- */
-/**
- * A result too big for the window on arrival. Silent truncation is what makes a
- * model report line counts for a file it only half read, so name the cut and the
- * way out: the filesystem server's reads take `head`/`tail`, and searches narrow.
- */
-function countLines(text: string): number {
-  return text ? text.split("\n").length : 0;
-}
-
-/**
- * Concrete beats generic here: told only that output "was trimmed", a model
- * notices the part it wanted is missing and then guesses anyway. Told it saw
- * 120 of 880 lines and that `head` takes a number, it has something to do.
- */
-function oversizeNote(original: string, kept: string): string {
-  const total = countLines(original);
-  const shown = countLines(kept);
-  const suggestion = Math.min(total, Math.max(shown * 3, shown + 200));
-  return (
-    `\n…[showing the first ${shown} of ${total} lines; the rest did not fit. This is ` +
-    `INCOMPLETE — do not describe this file's length, ending, or anything you have ` +
-    `not seen. If what you need is not above, call the same tool again with a range: ` +
-    `head: ${suggestion} reads further from the top, and tail: ${suggestion} reads ` +
-    `from the bottom.]`
-  );
-}
-
-/** Tokens held back from a result's allowance so the note itself always fits. */
-const OVERSIZE_NOTE_TOKENS = 100;
-
-/** Caps one tool result on arrival, telling the model what it is missing. */
-export function capToolResult(output: string, cap: number, modelName: string): string {
-  const kept = trimToTokenBudget(output, Math.max(100, cap - OVERSIZE_NOTE_TOKENS), modelName, "");
-  return kept === output ? output : kept + oversizeNote(output, kept);
-}
-
-const STALE_TOOL_MARKER =
-  "\n…[this earlier tool result was shortened to make room. If your answer depends " +
-  "on its full contents, call the tool again rather than relying on what is left here.]";
-
-export interface PruneOptions {
-  /** Total tokens the request may occupy before anything is given up. */
-  ceiling: number;
-  /** What a clipped result is reduced to. */
-  cap: number;
-  modelName: string;
-}
-
-/**
- * Clips stale tool results, oldest first, and only while the request is over its
- * ceiling — pruning by age alone loses information that was still needed. An
- * agent asked to compare four files answered wrong because the first file had
- * been clipped by the time it reached the fourth, even though everything would
- * have fit. Pressure is the trigger; age only decides what goes first.
- */
-export function pruneToolResults(
-  conversation: ChatMessage[],
-  roundOf: Map<number, number>,
-  currentRound: number,
-  { ceiling, cap, modelName }: PruneOptions
-): ChatMessage[] {
-  let total = conversation.reduce((sum, m) => sum + estimateTokens(m.content, modelName), 0);
-  if (total <= ceiling) return conversation;
-
-  const stale = [...roundOf.entries()]
-    .filter(([, round]) => currentRound - round >= VERBATIM_TOOL_ROUNDS)
-    .sort((a, b) => a[1] - b[1]);
-  if (!stale.length) return conversation;
-
-  const pruned = [...conversation];
-  let changed = false;
-  for (const [index] of stale) {
-    if (total <= ceiling) break;
-    const message = pruned[index];
-    if (!message) continue;
-    const content = trimToTokenBudget(message.content, cap, modelName, STALE_TOOL_MARKER);
-    if (content === message.content) continue;
-    total -= estimateTokens(message.content, modelName) - estimateTokens(content, modelName);
-    pruned[index] = { ...message, content };
-    changed = true;
-  }
-  return changed ? pruned : conversation;
+export function isRetryableTaskError(err: unknown): boolean {
+  const message = String((err as Error)?.message ?? err);
+  return isNetworkError(err) || /rate.?limit|quota|temporar|provider.*busy|overloaded/i.test(message);
 }
 
 /** Short human-readable snippet of a tool call's arguments, for the activity log. */
@@ -490,34 +335,79 @@ function toolsmithPreamble(selfId: string): string {
     "from this directory):\n\n" +
     MCP_SERVER_TEMPLATE +
     "\nVerify it parses with `node --check <file>`. To attach a finished tool to an " +
-    "agent, end your reply with a line exactly of the form:\n" +
-    "REGISTER_TOOL: <filename> <agentId>\n" +
+    "agent, include a structured proposed action in an agent-result JSON block. " +
+    "Use {type: \"register_tool\", filename, agentId}.\n" +
     `Valid agent ids: ${targets}. The tool will be tested and attached; if you have ` +
-    "nothing to register, don't emit that line.]\n\n"
+    "nothing to register, return an empty proposedActions array.]\n\n"
   );
 }
 
-// Exported for tests: pull REGISTER_TOOL directives out of a reply.
-export function parseRegisterDirectives(result: string): { filename: string; agentId: string }[] {
-  return [...result.matchAll(/^REGISTER_TOOL:\s*(\S+)\s+(\S+)\s*$/gm)].map(
-    ([, filename, agentId]) => ({ filename, agentId })
-  );
+const STRUCTURED_RESULT_PREAMBLE =
+  "When you need the orchestrator to take follow-up actions, end with a fenced " +
+  "```agent-result JSON object: {version:1, summary, status, artifacts, " +
+  "proposedActions, evidence}. proposedActions may contain " +
+  "{type:'todo',text,notes?} or {type:'register_tool',filename,agentId}. " +
+  "Use an empty array when no action is needed.";
+
+export function parseExecutionResult(result: string): ExecutionResult | null {
+  return parseExecutionResultDetailed(result).value;
 }
 
-// Exported for tests: "TODO: text" lines let a claude-code agent file work it found.
-export function parseTodoDirectives(result: string): string[] {
-  return [...result.matchAll(/^TODO:\s*(.+)$/gm)].map(([, text]) => text.trim());
+export function parseExecutionResultDetailed(result: string): {
+  value: ExecutionResult | null;
+  warning: string | null;
+} {
+  const marked = result.match(/```agent-result\s*([\s\S]*?)```/i)?.[1];
+  if (!marked) {
+    return {
+      value: null,
+      warning: /```agent-result/i.test(result)
+        ? "The agent-result block is incomplete or missing its closing fence."
+        : null,
+    };
+  }
+  try {
+    const parsed = executionResultSchema.safeParse(JSON.parse(marked));
+    if (parsed.success) return { value: parsed.data, warning: null };
+    return { value: null, warning: `Invalid agent-result: ${parsed.error.issues[0]?.message}` };
+  } catch (error) {
+    return { value: null, warning: `Invalid agent-result JSON: ${(error as Error).message}` };
+  }
 }
 
-/**
- * claude-code agents can't call orchestrator tools mid-run, so they request
- * registrations and todo entries in their reply text and we honor them after.
- */
-async function applyDirectives(result: string, agentId: string): Promise<string> {
+function recordTaskWarning(taskId: number | undefined, agentId: string, warning: string) {
+  if (!taskId) return;
+  const row = db.prepare(`SELECT warnings FROM tasks WHERE id=?`).get(taskId) as
+    | { warnings: string }
+    | undefined;
+  let warnings: string[] = [];
+  try { warnings = JSON.parse(row?.warnings ?? "[]") as string[]; } catch { warnings = []; }
+  if (!warnings.includes(warning)) warnings.push(warning);
+  db.prepare(`UPDATE tasks SET warnings=? WHERE id=?`).run(JSON.stringify(warnings), taskId);
+  traceTask(taskId, agentId, "validation_warning", { warning });
+  emitEvent({ type: "tasks", agentId });
+}
+
+async function applyStructuredActions(
+  result: string,
+  agentId: string,
+  taskId?: number
+): Promise<string> {
   const { addTodo } = await import("./todos.js");
   const outcomes: string[] = [];
+  const parsed = parseExecutionResultDetailed(result);
+  if (parsed.warning) recordTaskWarning(taskId, agentId, parsed.warning);
+  const structured = parsed.value;
+  if (!structured) return result;
+  const registrations = structured.proposedActions
+    .filter((action): action is Extract<ExecutionResult["proposedActions"][number], { type: "register_tool" }> => action.type === "register_tool")
+    .map(({ filename, agentId: targetId }) => ({ filename, agentId: targetId }));
+  const todos = structured.proposedActions.filter(
+    (action): action is Extract<ExecutionResult["proposedActions"][number], { type: "todo" }> =>
+      action.type === "todo"
+  );
 
-  for (const { filename, agentId: targetId } of parseRegisterDirectives(result)) {
+  for (const { filename, agentId: targetId } of registrations) {
     const test = await testMcpTool(filename);
     if (test.startsWith("Error")) {
       outcomes.push(`✗ ${filename} → ${targetId}: failed testing (${test})`);
@@ -526,19 +416,20 @@ async function applyDirectives(result: string, agentId: string): Promise<string>
     outcomes.push(`✓ ${registerMcpTool(filename, targetId)}`);
   }
 
-  for (const text of parseTodoDirectives(result)) {
+  for (const action of todos) {
     try {
-      const todo = addTodo({ text, createdBy: agentId });
+      const todo = addTodo({
+        text: action.text,
+        notes: "notes" in action && typeof action.notes === "string" ? action.notes : undefined,
+        createdBy: agentId,
+      });
       outcomes.push(`✓ Added todo #${todo.id}: ${todo.text}`);
     } catch (err) {
       outcomes.push(`✗ Failed to add todo: ${(err as Error).message}`);
     }
   }
 
-  const cleaned = result
-    .replace(/^REGISTER_TOOL:.*$/gm, "")
-    .replace(/^TODO:.*$/gm, "")
-    .trimEnd();
+  const cleaned = structured.summary.trimEnd();
 
   return outcomes.length ? `${cleaned}\n\n${outcomes.join("\n")}` : cleaned;
 }
@@ -554,57 +445,18 @@ export function runTask(
   taskText: string,
   callChain: string[] = [],
   conversationId?: number,
-  taskId?: number
+  taskId?: number,
+  execution: ExecutionOptions = {}
 ): Promise<string> {
   const previous = taskQueues.get(agentId) ?? Promise.resolve();
-  const next = previous.then(() => execTask(agentId, taskText, callChain, conversationId, taskId));
+  const next = previous.then(() =>
+    execTask(agentId, taskText, callChain, conversationId, taskId, execution)
+  );
   taskQueues.set(agentId, next.catch(() => {}));
   return next;
 }
 
-export interface SubmitOptions {
-  /** Run in a specific conversation (routines use side-channels, not the active thread). */
-  conversationId?: number;
-  onDone?: (result: string) => void;
-  onError?: (err: Error) => void;
-}
-
-/**
- * Fire-and-forget entry point for the HTTP API: records the task, kicks it off,
- * and returns the task id immediately. Progress and the reply reach the client
- * over the WebSocket; the row tracks final status for polling/reconnects.
- */
-export function submitTask(agentId: string, taskText: string, opts: SubmitOptions = {}): number {
-  const agent = getAgent(agentId);
-  if (!agent) throw new Error(`Unknown agent: ${agentId}`);
-  if (!agent.enabled) throw new Error(`Agent '${agentId}' is disabled`);
-
-  const conversationId = opts.conversationId ?? getActiveConversationId(agentId);
-  const row = db
-    .prepare(`INSERT INTO tasks (agent_id, conversation_id, text) VALUES (?, ?, ?)`)
-    .run(agentId, conversationId, taskText);
-  const taskId = Number(row.lastInsertRowid);
-
-  runTask(agentId, taskText, [], opts.conversationId, taskId)
-    .then((result) => {
-      db.prepare(
-        `UPDATE tasks SET status = 'done', result = ?, finished_at = datetime('now') WHERE id = ?`
-      ).run(result, taskId);
-      opts.onDone?.(result);
-    })
-    .catch((err) => {
-      db.prepare(
-        `UPDATE tasks SET status = 'error', error = ?, finished_at = datetime('now') WHERE id = ?`
-      ).run(String((err as Error).message), taskId);
-      opts.onError?.(err as Error);
-    });
-
-  return taskId;
-}
-
-export function getTask(taskId: number) {
-  return db.prepare(`SELECT * FROM tasks WHERE id = ?`).get(taskId);
-}
+setTaskExecutor(runTask);
 
 /**
  * Assigning a backlog item runs it. Without this the todo list is a notepad:
@@ -642,8 +494,45 @@ function builtinTools(agent: AgentDef) {
   // Recording work is open to any agent; acting on the list is the owner's job.
   if (hasCapability(agent, "todos")) tools.push(...TODO_WRITE_TOOLS);
   if (hasCapability(agent, "todos-owner")) tools.push(...TODO_OWNER_TOOLS);
+  if (hasCapability(agent, "todos-owner")) tools.push(ACTIVITY_LOG_TOOL);
   if (hasCapability(agent, "toolsmith")) tools.push(...TOOLSMITH_TOOLS);
   return tools;
+}
+
+const ACTIVITY_LOG_TOOL = {
+  name: "activity_log",
+  description: "Read recent records of what agents, routines, and durable workflows did. Use this before answering operational status or history questions.",
+  parameters: {
+    type: "object",
+    properties: {
+      scope: { type: "string", enum: ["tasks", "workflows", "workflow_steps", "routines", "findings", "incidents", "usage", "github"], description: "Type of activity to inspect" },
+      agentId: { type: "string", description: "Optional exact agent id" },
+      projectId: { type: "string", description: "Optional exact project id" },
+      start: { type: "string", description: "Optional ISO start date/time" },
+      end: { type: "string", description: "Optional ISO end date/time" },
+      failuresOnly: { type: "boolean", description: "Return only failed/error records" },
+      workflowRunId: { type: "number", description: "For workflows, steps, or routines, restrict to one workflow run" },
+      limit: { type: "number", description: "Maximum records, from 1 to 100" },
+    },
+    required: ["scope"],
+  },
+};
+
+function activityLog(args: Record<string, unknown>): string {
+  try {
+    return JSON.stringify(queryActivity({
+      scope: String(args.scope) as ActivityScope,
+      agentId: typeof args.agentId === "string" ? args.agentId : undefined,
+      projectId: typeof args.projectId === "string" ? args.projectId : undefined,
+      start: typeof args.start === "string" ? args.start : undefined,
+      end: typeof args.end === "string" ? args.end : undefined,
+      failuresOnly: args.failuresOnly === true,
+      workflowRunId: args.workflowRunId === undefined ? undefined : Number(args.workflowRunId),
+      limit: Number(args.limit) || undefined,
+    }));
+  } catch (error) {
+    return `Error: ${(error as Error).message}`;
+  }
 }
 
 async function execTask(
@@ -651,63 +540,143 @@ async function execTask(
   taskText: string,
   callChain: string[],
   conversationOverride?: number,
-  taskId?: number
+  taskId?: number,
+  execution: ExecutionOptions = {}
 ): Promise<string> {
-  const agent = getAgent(agentId);
-  if (!agent) throw new Error(`Unknown agent: ${agentId}`);
+  const configuredAgent = getAgent(agentId);
+  if (!configuredAgent) throw new Error(`Unknown agent: ${agentId}`);
+  const agent: AgentDef =
+    process.env.NODE_ENV === "test" && process.env.AGENT_TEST_BACKEND === "ollama"
+      ? {
+          ...configuredAgent,
+          modelBackend: "ollama",
+          model: process.env.OLLAMA_TEST_MODEL ?? "qwen3:8b",
+        }
+      : configuredAgent;
 
   const conversationId = conversationOverride ?? getActiveConversationId(agentId);
+  traceTask(taskId, agentId, "started", { conversationId, backend: agent.modelBackend, model: agent.model });
   setAgentStatus(agentId, "working");
-  logMessage(agentId, conversationId, "user", taskText);
-  maybeSetTitle(conversationId, taskText);
+  const attempt = taskId
+    ? (db.prepare(`SELECT attempt FROM tasks WHERE id=?`).get(taskId) as { attempt: number } | undefined)?.attempt ?? 1
+    : 1;
+  if (attempt <= 1) {
+    logMessage(agentId, conversationId, "user", taskText);
+    maybeSetTitle(conversationId, taskText);
+  }
 
-  if (agent.modelBackend === "claude-code") {
+  if (agent.modelBackend === "claude-code" || agent.modelBackend === "codex-cli") {
     const unattended = hasCapability(agent, "unattended");
     let worktree: WorktreeHandle | null = null;
     try {
       const repo = agentWorkspace(agent);
       fs.mkdirSync(repo, { recursive: true });
       if (unattended) worktree = await openWorktree(repo, agentId, taskText);
+      if (unattended && !worktree) {
+        throw new Error(
+          `Unattended execution requires a Git repository with worktree isolation: ${repo}`
+        );
+      }
       const workspace = worktree?.dir ?? repo;
       // An unattended run gets a fresh worktree every time, so a resumed session
       // would carry a cwd that no longer exists. Start clean instead.
-      const previousSession = worktree ? null : getClaudeSessionId(conversationId);
+      const previousSession = worktree
+        ? null
+        : agent.modelBackend === "codex-cli"
+          ? getCodexSessionId(conversationId)
+          : getClaudeSessionId(conversationId);
       // Standing instructions only need to open a session; resumed sessions
       // already have them, so don't burn tokens repeating the template.
-      const prompt =
-        hasCapability(agent, "toolsmith") && !previousSession
-          ? toolsmithPreamble(agentId) + taskText
-          : taskText;
+      const standingPrompt = [
+        agent.systemPrompt,
+        hasCapability(agent, "toolsmith") ? toolsmithPreamble(agentId) : "",
+        hasCapability(agent, "actions") ? STRUCTURED_RESULT_PREAMBLE : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      const prompt = !previousSession && standingPrompt ? `${standingPrompt}\n\n${taskText}` : taskText;
       // Attached MCP servers used to be silently dropped on this path: the CLI
       // brings its own tools, so agentServers() was never consulted.
       const mcpServers = Object.fromEntries(
         agentServers(agent).map((s) => [s.id, { command: s.command, args: s.args }])
       );
-      const { result, sessionId, usage } = await runClaudeCode(prompt, workspace, {
-        sessionId: previousSession ?? undefined,
-        mcpServers,
-        // Safe only because `workspace` is a throwaway worktree when this is set.
-        skipPermissions: Boolean(worktree),
+      const cliResult =
+        agent.modelBackend === "codex-cli"
+          ? await runCodexCli(prompt, workspace, {
+              sessionId: previousSession ?? undefined,
+              model: agent.model,
+              mcpServers,
+              signal: execution.signal,
+            })
+          : await runClaudeCode(prompt, workspace, {
+              sessionId: previousSession ?? undefined,
+              mcpServers,
+              // Safe only because `workspace` is a throwaway worktree when this is set.
+              skipPermissions: Boolean(worktree),
+              signal: execution.signal,
+            });
+      traceTask(taskId, agentId, "model_call", {
+        backend: agent.modelBackend,
+        model: agent.model,
+        sessionResumed: Boolean(previousSession),
       });
-      if (sessionId) setClaudeSessionId(conversationId, sessionId);
+      const { result, sessionId, usage } = cliResult;
+      if (sessionId) {
+        if (agent.modelBackend === "codex-cli") setCodexSessionId(conversationId, sessionId);
+        else setClaudeSessionId(conversationId, sessionId);
+      }
       if (usage) {
         recordUsage({
           agentId,
           taskId,
-          backend: "claude-code",
-          model: agent.model || "claude-code",
+          backend: agent.modelBackend,
+          model: agent.model || agent.modelBackend,
           inputTokens: usage.inputTokens,
           outputTokens: usage.outputTokens,
           costUsd: usage.costUsd,
         });
       }
-      const applied = hasCapability(agent, "directives")
-        ? await applyDirectives(result, agentId)
+      const applied = hasCapability(agent, "actions")
+        ? await applyStructuredActions(result, agentId, taskId)
         : result;
-      // Commit and push before reporting, so the result carries the PR link.
-      const finalResult = worktree
-        ? applied + describeResult(await finishWorktree(worktree, `${taskText}\n\n${applied}`))
-        : applied;
+      // Investigators may mutate freely to test hypotheses, but their worktree is
+      // evidence, never implementation. Builders retain the existing commit/push path.
+      let finalResult = applied;
+      if (worktree && execution.discardWorktree) {
+        await removeWorktree(worktree);
+        worktree = null;
+      } else if (worktree) {
+        const project = agent.projectId
+          ? (db.prepare(`SELECT protected_paths,validation_commands,auto_pr FROM projects WHERE id=?`).get(agent.projectId) as
+              { protected_paths: string; validation_commands: string; auto_pr: number } | undefined)
+          : undefined;
+        let protectedPaths: string[] = [];
+        try { protectedPaths = JSON.parse(project?.protected_paths ?? "[]") as string[]; } catch { /* defaults still apply */ }
+        let validationCommands: string[] = [];
+        try { validationCommands = JSON.parse(project?.validation_commands ?? "[]") as string[]; } catch { /* no project checks */ }
+        await validateWorktree(worktree.dir, validationCommands);
+        traceTask(taskId, agentId, "validation", { commands: validationCommands, ok: true });
+        // The agent's own reply is the report; the task text is the instruction
+        // it was given, and titling a PR with that says nothing about the change.
+        const result = await finishWorktree(
+          worktree,
+          {
+            title: execution.pr?.title || applied,
+            outcome: applied,
+            details: execution.pr?.details,
+          },
+          protectedPaths,
+          project?.auto_pr !== 0
+        );
+        finalResult += describeResult(result);
+        if (result.prUrl) {
+          await notify(
+            `PR open: ${agentId}`,
+            `${execution.pr?.title || applied.split("\n")[0]}\n${result.filesChanged} file(s) changed`,
+            { tags: "twisted_rightwards_arrows", click: result.prUrl }
+          );
+        }
+      }
       logMessage(agentId, conversationId, "assistant", finalResult);
       setAgentStatus(agentId, "idle");
       return finalResult;
@@ -721,6 +690,7 @@ async function execTask(
       }
       // Offline: fall through to the local chat path below.
       emitEvent({ type: "tool_call", agentId, tool: "offline-fallback", detail: FALLBACK_MODEL });
+      traceTask(taskId, agentId, "fallback", { from: agent.modelBackend, to: FALLBACK_MODEL });
     }
   }
 
@@ -728,8 +698,13 @@ async function execTask(
     // Cloud backends degrade to the local Ollama model mid-task if the network
     // drops; claude-code agents that reached this point are already offline.
     let activeBackend: BackendId =
-      agent.modelBackend === "claude-code" ? "ollama" : (agent.modelBackend as BackendId);
-    let activeModel = agent.modelBackend === "claude-code" ? FALLBACK_MODEL : agent.model;
+      agent.modelBackend === "claude-code" || agent.modelBackend === "codex-cli"
+        ? "ollama"
+        : (agent.modelBackend as BackendId);
+    let activeModel =
+      agent.modelBackend === "claude-code" || agent.modelBackend === "codex-cli"
+        ? FALLBACK_MODEL
+        : agent.model;
 
     const chat = async (
       messages: ChatMessage[],
@@ -752,16 +727,27 @@ async function execTask(
       };
 
       try {
+        traceTask(taskId, agentId, "model_call", {
+          backend: activeBackend,
+          model: activeModel,
+          messageCount: messages.length,
+          toolCount: toolSpecsArg?.length ?? 0,
+        });
         return track(
-          await getBackend(activeBackend).chat(messages, systemPrompt, activeModel, toolSpecsArg)
+          await getBackend(activeBackend).chat(messages, systemPrompt, activeModel, toolSpecsArg, {
+            signal: execution.signal,
+          })
         );
       } catch (err) {
         if (activeBackend === "ollama" || !isFallbackWorthy(err)) throw err;
         activeBackend = "ollama";
         activeModel = FALLBACK_MODEL;
         emitEvent({ type: "tool_call", agentId, tool: "offline-fallback", detail: FALLBACK_MODEL });
+        traceTask(taskId, agentId, "fallback", { to: FALLBACK_MODEL, error: String((err as Error).message) });
         return track(
-          await getBackend(activeBackend).chat(messages, systemPrompt, activeModel, toolSpecsArg)
+          await getBackend(activeBackend).chat(messages, systemPrompt, activeModel, toolSpecsArg, {
+            signal: execution.signal,
+          })
         );
       }
     };
@@ -780,11 +766,18 @@ async function execTask(
 
     const system =
       agent.systemPrompt +
+      (hasCapability(agent, "todos-owner")
+        ? "\n\nYou are the user's Agent City concierge. Use activity_log before answering questions about what other agents, routines, or workflows did; delegate to the relevant agent when the stored result is not enough."
+        : "") +
       "\n\nBefore claiming you don't know something from earlier, search past " +
       "conversations with recall_history. Messages prefixed [Agent-to-agent] are from " +
       "a fellow agent, not the user: answer their question directly from your role " +
       "('No, nothing needed' is fine) — no greetings or offers of help. Everything " +
-      "else is from the user.";
+      "else is from the user. When delegating, send one bounded task that preserves " +
+      "the user's requested action: never turn a read or lookup into a write. If the " +
+      "answer is already in context, answer directly without delegating. Operationally, " +
+      "a queued task with no lease survives restart unchanged—never call it orphaned " +
+      "or requeue it; only an orphaned running lease is requeued with bounded retries.";
 
     const context = await buildContext(conversationId, activeModel, chat);
     emitEvent({
@@ -831,6 +824,7 @@ async function execTask(
     const toolResultRound = new Map<number, number>();
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      if (execution.signal?.aborted) throw new Error("Task cancelled");
       const result = await chat(
         pruneToolResults(conversation, toolResultRound, round, pruneOptions),
         systemWithSummary,
@@ -855,6 +849,12 @@ async function execTask(
           tool: call.name,
           detail: summarizeArgs(call.arguments),
         });
+        const toolSpan = traceTask(taskId, agentId, "tool_call", {
+          tool: call.name,
+          detail: summarizeArgs(call.arguments),
+          argumentKeys: Object.keys(call.arguments),
+          round,
+        });
         let output: string;
         if (call.name === "ask_agent") {
           setAgentStatus(agentId, "waiting");
@@ -869,6 +869,8 @@ async function execTask(
           output = recallHistory(agentId, String(call.arguments.query), conversationId);
         } else if (TODO_TOOL_NAMES.includes(call.name)) {
           output = callTodoTool(call.name, call.arguments, agentId);
+        } else if (call.name === "activity_log") {
+          output = activityLog(call.arguments);
         } else if (call.name === "test_mcp_tool") {
           output = await testMcpTool(String(call.arguments.filename));
         } else if (call.name === "register_mcp_tool") {
@@ -881,6 +883,7 @@ async function execTask(
             call.arguments,
             approvalReason(call.name, call.arguments)
           );
+          traceTask(taskId, agentId, "approval", { tool: call.name, outcome }, undefined, toolSpan);
           setAgentStatus(agentId, "working");
           if (outcome === "approved") {
             output = await callTool(servers, call.name, call.arguments).catch(
@@ -903,6 +906,11 @@ async function execTask(
         // A single tool result must not be allowed to eat the whole window; a
         // directory tree or a fetched page routinely would.
         toolResultRound.set(conversation.length, round);
+        traceTask(taskId, agentId, "tool_result", {
+          tool: call.name,
+          outputLength: output.length,
+          error: output.startsWith("Error:"),
+        }, undefined, toolSpan);
         conversation.push({
           role: "tool",
           content: capToolResult(output, singleResultCap, activeModel),

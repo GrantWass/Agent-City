@@ -62,6 +62,14 @@ async function ollamaModels(): Promise<ModelChoice[]> {
 export async function listModels(): Promise<ModelChoice[]> {
   const choices: ModelChoice[] = [
     {
+      id: "codex-cli::codex",
+      backend: "codex-cli",
+      model: "codex",
+      label: "Codex CLI",
+      group: "OpenAI",
+      detail: "agentic CLI: configured model, files, shell, web",
+    },
+    {
       id: "claude-code::claude-code",
       backend: "claude-code",
       model: "claude-code",

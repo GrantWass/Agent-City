@@ -90,7 +90,7 @@ describe("isolation from the user's checkout", () => {
 
     const handle = (await openWorktree(repo, "kalshi", "add a helper"))!;
     fs.writeFileSync(path.join(handle.dir, "helper.ts"), "export const helper = () => 1;\n");
-    const result = await finishWorktree(handle, "Added a helper");
+    const result = await finishWorktree(handle, { title: "Added a helper", outcome: "Added a helper" });
 
     expect(result.empty).toBe(false);
     expect(result.pushed).toBe(true);
@@ -116,7 +116,7 @@ describe("isolation from the user's checkout", () => {
     expect(fs.existsSync(path.join(handle.dir, "node_modules", "left-pad"))).toBe(true);
 
     fs.writeFileSync(path.join(handle.dir, "layout.css"), "body { margin: 0 }\n");
-    const result = await finishWorktree(handle, "Tweaked the layout");
+    const result = await finishWorktree(handle, { title: "Tweaked the layout", outcome: "Tweaked the layout" });
 
     const committed = bare("show", "--name-only", "--format=", result.branch).split("\n");
     expect(committed).toEqual(["layout.css"]);
@@ -133,7 +133,7 @@ describe("isolation from the user's checkout", () => {
 describe("finishing a run", () => {
   it("reports empty and cleans up when the agent only read", async () => {
     const handle = (await openWorktree(repo, "a", "just look around"))!;
-    const result = await finishWorktree(handle, "I looked and changed nothing");
+    const result = await finishWorktree(handle, { title: "I looked and changed nothing", outcome: "I looked and changed nothing" });
     expect(result.empty).toBe(true);
     expect(result.filesChanged).toBe(0);
     expect(fs.existsSync(handle.dir)).toBe(false);
@@ -152,7 +152,7 @@ describe("finishing a run", () => {
       "-m", "Add unit tests for kelly stake sizing");
     expect(git(handle.dir, "status", "--porcelain")).toBe("");
 
-    const result = await finishWorktree(handle, "Added tests");
+    const result = await finishWorktree(handle, { title: "Added tests", outcome: "Added tests" });
 
     expect(result.empty).toBe(false);
     expect(result.pushed).toBe(true);
@@ -170,11 +170,44 @@ describe("finishing a run", () => {
     git(handle.dir, "-c", "user.email=a@b", "-c", "user.name=Agent", "commit", "--quiet", "-m", "first");
     fs.writeFileSync(path.join(handle.dir, "leftover.py"), "y = 2\n");
 
-    const result = await finishWorktree(handle, "Mixed work");
+    const result = await finishWorktree(handle, { title: "Mixed work", outcome: "Mixed work" });
     expect(result.pushed).toBe(true);
     expect(result.filesChanged).toBe(2);
     const files = bare("diff", "--name-only", `main..${result.branch}`).split("\n").sort();
     expect(files).toEqual(["committed.py", "leftover.py"]);
+  });
+
+  it("titles the commit with the finding, not the instruction the agent was given", async () => {
+    // Every early PR was titled "[finding #N] Independently verify and, only if
+    // verified, implement this finding." — the prompt's first line, which says
+    // nothing about the change.
+    const handle = (await openWorktree(repo, "kalshi-builder", "implement finding 3"))!;
+    fs.writeFileSync(path.join(handle.dir, "engine.py"), "kelly = edge / p\n");
+    const result = await finishWorktree(handle, {
+      title: "[finding #3] NO-side trades use the wrong Kelly denominator",
+      outcome: "Verified and fixed.\n\nNO Kelly now divides by p_market.",
+      details: "Evidence: decision_engine.py:159",
+    });
+
+    expect(bare("log", "-1", "--format=%s", result.branch)).toBe(
+      "[finding #3] NO-side trades use the wrong Kelly denominator"
+    );
+    expect(bare("log", "-1", "--format=%b", result.branch)).toContain("NO Kelly now divides");
+  });
+
+  it("rewrites the throwaway worktree path out of the report", async () => {
+    // The worktree is deleted moments later, so an absolute path an agent quotes
+    // is a dead link by the time a human opens the PR.
+    const handle = (await openWorktree(repo, "nnviz-builder", "fix the panel"))!;
+    fs.writeFileSync(path.join(handle.dir, "panel.tsx"), "export const x = 1;\n");
+    const result = await finishWorktree(handle, {
+      title: "Fix the panel",
+      outcome: `Changed ${handle.dir}/panel.tsx so it refetches.`,
+    });
+
+    const body = bare("log", "-1", "--format=%b", result.branch);
+    expect(body).not.toContain(handle.dir);
+    expect(body).toContain("Changed panel.tsx so it refetches.");
   });
 
   it("pushes a branch and builds a compare link", async () => {
@@ -185,7 +218,7 @@ describe("finishing a run", () => {
 
     const handle = (await openWorktree(repo, "nnviz", "fix the optimizer"))!;
     fs.writeFileSync(path.join(handle.dir, "opt.py"), "x = 1\n");
-    const result = await finishWorktree(handle, "Fixed it");
+    const result = await finishWorktree(handle, { title: "Fixed it", outcome: "Fixed it" });
 
     expect(result.pushed).toBe(true);
     expect(result.filesChanged).toBe(1);
@@ -199,7 +232,7 @@ describe("finishing a run", () => {
     fs.writeFileSync(path.join(handle.dir, "new.ts"), "export const x = 1;\n");
     fs.rmSync(origin, { recursive: true, force: true });
 
-    const result = await finishWorktree(handle, "Work that cannot be pushed");
+    const result = await finishWorktree(handle, { title: "Work that cannot be pushed", outcome: "Work that cannot be pushed" });
     expect(result.pushed).toBe(false);
     expect(result.note).toMatch(/push failed/i);
     // The commit survives locally, so nothing the agent did is lost.

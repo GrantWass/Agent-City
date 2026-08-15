@@ -17,15 +17,34 @@ npx tsc --noEmit                         # in orchestrator/
 npx tsc -b --noEmit                      # in frontend/
 ```
 
+Vitest is local-model-only by policy: `test/setup.ts` selects Ollama, removes
+the DeepSeek key, and the DeepSeek backend refuses to run under `NODE_ENV=test`.
+Codex/Claude execution is blocked too unless a dedicated integration test sets
+`ALLOW_CLI_MODEL_TESTS=1`; parsing their recorded output does not require it.
+
 ## Architecture map
 
 - `orchestrator/src/roster.ts` — the agent roster: DB-backed CRUD, capability
   flags, MCP server specs, and the first-run seed. This is the source of truth
   for who the agents are.
-- `orchestrator/src/agents.ts` — execution only: `execTask`, per-agent task
-  queues, the tool loop, `ask_agent` (runs in the target's side-channel
+- `orchestrator/src/agents.ts` — model execution: the chat/CLI paths, context and
+  tool loop, and `ask_agent` (runs in the target's side-channel
   conversation), offline fallback to local Ollama (`isFallbackWorthy`), and the
-  toolsmith flow (`REGISTER_TOOL:` / `TODO:` directives).
+  structured action flow for validated todos and tool registrations.
+- `orchestrator/src/jobs.ts` — the durable task runtime: SQLite queue claims,
+  leases, heartbeats, bounded transient retries, cancellation, recovery, and
+  task submission. All task sources enter through this module.
+- `orchestrator/src/context.ts` — rolling summaries, graded conversation history,
+  oversized tool-result disclosure, and pressure-based stale-result pruning.
+- `orchestrator/src/contracts.ts` — versioned task envelopes and structured
+  execution results, validated with Zod at submission and handoff boundaries.
+- `orchestrator/src/traces.ts` — durable per-task execution events; WebSocket
+  events are live projections while SQLite remains the source of truth.
+- `orchestrator/src/live-evals.ts` — opt-in Ollama behavioral evaluation with a
+  local judge plus deterministic checks for exact safety and schema contracts.
+- `orchestrator/src/routes/tasks.ts` — validated task/job HTTP endpoints. New
+  endpoint groups should follow this Fastify-plugin pattern instead of growing
+  `index.ts`.
 - `orchestrator/src/todos.ts` — the shared backlog and its built-in tools, split
   by ownership: the `todos` capability grants `list_todos`/`add_todo` so any
   agent can record work, while `todos-owner` adds `complete_todo`/`assign_todo`
@@ -42,6 +61,9 @@ npx tsc -b --noEmit                      # in frontend/
   expressions, one-shot retry on failure, last-run status per routine. `isDue`
   compares the last matching cron slot against `last_run_at`, so a run missed
   while the machine was asleep still fires.
+- `orchestrator/src/findings.ts` — structured investigator handoffs plus durable
+  decisions and recurring themes. Investigation worktrees are discarded; only
+  a clean Codex implementer may produce the production branch.
 - `orchestrator/src/cron.ts` — 5-field cron parser/matcher plus `previousMatch`
   and a plain-language `describeCron` for the UI. No dependency.
 - `orchestrator/src/usage.ts` — per-call token and cost accounting. Backends
@@ -55,8 +77,8 @@ npx tsc -b --noEmit                      # in frontend/
   list its tools, or stat a workspace directory.
 - `orchestrator/src/conversations.ts` — conversations, rolling summaries, FTS5
   recall, agent-to-agent side-channels.
-- `orchestrator/src/backends/` — ollama (num_ctx 16384), deepseek, claude-code
-  (headless `claude -p`, sessions resumed per conversation).
+- `orchestrator/src/backends/` — ollama (num_ctx 16384), deepseek, Claude Code,
+  and Codex CLI (headless JSONL execution, sessions resumed per conversation).
 - `orchestrator/src/tool-servers.ts` — discovers attachable servers so the config
   form is a pick list, never a path field.
 - `orchestrator/src/mcp.ts` — MCP client, plus `isSecretPath`: credential files
@@ -95,10 +117,10 @@ npx tsc -b --noEmit                      # in frontend/
 - Approval gates writes only; everything else runs unprompted. An unanswered
   request resolves as `timed_out`, which is not a denial and must never be
   recorded as one — routines run while the user is asleep.
-- The approval tray never sees a claude-code agent: that backend runs the CLI
-  with its own permission system (`acceptEdits`, or `--dangerously-skip-permissions`
-  under `unattended`). The tray protects the chat backends only. Don't reason
-  about a claude-code agent's blast radius in terms of approvals.
+- The approval tray never sees a coding CLI agent: those backends run their own
+  agentic loop. Codex is explicitly non-interactive and bypasses approvals and
+  its sandbox; Claude uses `acceptEdits`, or skipped permissions under
+  `unattended`. The tray protects the chat backends only.
 - `unattended` grants skipped permissions *and* worktree isolation, and the two
   must not be split. Every real workspace here had uncommitted work in it, so an
   agent committing "what changed" in the user's checkout would file their
@@ -131,6 +153,11 @@ npx tsc -b --noEmit                      # in frontend/
 - Claude Code's `--allowedTools` is an allowlist, not an addition — omitting
   WebFetch/WebSearch silently removes them.
 - Commit style: imperative summary.
+- Every submitted task begins `queued` in SQLite and is claimed with a lease.
+  Never reintroduce a fire-and-forget in-memory-only task path. Workflows, todos,
+  routines, chat, and delegation all observe the same task lifecycle.
+- Agent side effects use validated `agent-result` actions. Do not add
+  line-oriented command parsing back into model prose.
 
 ## Ideas backlog
 

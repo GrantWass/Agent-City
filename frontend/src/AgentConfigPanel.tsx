@@ -32,9 +32,9 @@ const BUILT_IN_TOOLS: Record<string, { label: string; help: string }> = {
     help: "Complete and assign items — best kept on a single agent",
   },
   toolsmith: { label: "Build new tools", help: "Write tool servers and attach them to other agents" },
-  directives: {
-    label: "Apply directives",
-    help: "Act on REGISTER_TOOL: and TODO: lines in its own replies",
+  actions: {
+    label: "Apply structured actions",
+    help: "Validate and apply proposed todos and tool registrations from structured results",
   },
   unattended: {
     label: "Run unattended (opens a PR)",

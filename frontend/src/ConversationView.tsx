@@ -6,11 +6,14 @@ import {
   deleteConversation,
   fetchConversationMessages,
   fetchConversations,
+  fetchTask,
+  cancelTask,
   sendTask,
   type Agent,
   type AgentEvent,
   type AgentMessage,
   type Conversation,
+  type DurableTask,
 } from "./api";
 
 interface Props {
@@ -27,6 +30,10 @@ export function ConversationView({ agent, wsEpoch, onEvent }: Props) {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  const [showTaskDetails, setShowTaskDetails] = useState(false);
+  const [constraints, setConstraints] = useState("");
+  const [acceptanceCriteria, setAcceptanceCriteria] = useState("");
+  const [activeTask, setActiveTask] = useState<DurableTask | null>(null);
   const historyRef = useRef<HTMLDivElement>(null);
 
   const agentId = agent?.id ?? null;
@@ -72,8 +79,14 @@ export function ConversationView({ agent, wsEpoch, onEvent }: Props) {
       ) {
         setContext({ used: event.used, budget: event.budget });
       }
+      if ((event.type === "tasks" || event.type === "trace") && activeTask &&
+          (event.type !== "trace" || event.taskId === activeTask.id)) {
+        fetchTask(activeTask.id).then((task) => {
+          setActiveTask(["done", "error", "cancelled"].includes(task.status) ? null : task);
+        }).catch(() => setActiveTask(null));
+      }
     });
-  }, [onEvent, agentId, conversationId]);
+  }, [onEvent, agentId, conversationId, activeTask]);
 
   // Keep the newest message in view as replies stream in.
   useEffect(() => {
@@ -85,8 +98,20 @@ export function ConversationView({ agent, wsEpoch, onEvent }: Props) {
     setSending(true);
     setError("");
     try {
-      await sendTask(agentId, draft);
+      const taskId = await sendTask(agentId, draft, showTaskDetails ? {
+        version: 1,
+        objective: draft.trim(),
+        context: [],
+        constraints: constraints.split("\n").map((line) => line.trim()).filter(Boolean),
+        acceptanceCriteria: acceptanceCriteria.split("\n").map((line) => line.trim()).filter(Boolean),
+        allowedActions: [],
+        expectedArtifacts: [],
+        projectId: agent?.projectId,
+      } : undefined);
+      setActiveTask(await fetchTask(taskId));
       setDraft("");
+      setConstraints("");
+      setAcceptanceCriteria("");
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -201,7 +226,23 @@ export function ConversationView({ agent, wsEpoch, onEvent }: Props) {
 
       {error && <p className="error chat-error">{error}</p>}
 
+      {activeTask && <div className="chat-job-status">
+        <span>Job #{activeTask.id}</span>
+        <span className={`tag ${activeTask.status}`}>{activeTask.status}</span>
+        <span className="muted small">attempt {activeTask.attempt}/{activeTask.max_attempts}</span>
+        <button className="ghost danger small" onClick={() => cancelTask(activeTask.id)}>Cancel</button>
+      </div>}
+
       <div className="chat-input">
+        <button className="ghost task-details-toggle" onClick={() => setShowTaskDetails((value) => !value)}>
+          {showTaskDetails ? "Hide task details" : "Add success criteria"}
+        </button>
+        {showTaskDetails && <div className="task-details">
+          <textarea value={acceptanceCriteria} onChange={(event) => setAcceptanceCriteria(event.target.value)}
+            placeholder="Acceptance criteria — one per line" rows={2} />
+          <textarea value={constraints} onChange={(event) => setConstraints(event.target.value)}
+            placeholder="Constraints — one per line" rows={2} />
+        </div>}
         <textarea
           value={draft}
           onChange={(e) => setDraft(e.target.value)}

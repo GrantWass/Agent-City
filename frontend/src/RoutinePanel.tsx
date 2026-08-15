@@ -175,6 +175,9 @@ interface FormProps {
     prompt: string;
     schedule: string;
     freshConversation: boolean;
+    workflow: "standard" | "investigate";
+    implementerAgentId: string | null;
+    autoDispatch: boolean;
   }) => void;
 }
 
@@ -184,6 +187,11 @@ function RoutineForm({ agents, initial, requireId, onCancel, onSubmit }: FormPro
   const [prompt, setPrompt] = useState(initial?.prompt ?? "");
   const [schedule, setSchedule] = useState(initial?.schedule ?? "0 8 * * *");
   const [fresh, setFresh] = useState(!!initial?.fresh_conversation);
+  const [workflow, setWorkflow] = useState<"standard" | "investigate">(
+    initial?.workflow ?? "standard"
+  );
+  const [implementerId, setImplementerId] = useState(initial?.implementer_agent_id ?? "");
+  const [autoDispatch, setAutoDispatch] = useState(!!initial?.auto_dispatch);
   const [presets, setPresets] = useState<CronPreset[]>([]);
   const [cronInfo, setCronInfo] = useState<{ valid: boolean; description: string } | null>(null);
 
@@ -205,7 +213,15 @@ function RoutineForm({ agents, initial, requireId, onCancel, onSubmit }: FormPro
     };
   }, [schedule]);
 
-  const valid = title.trim() && prompt.trim() && agentId && cronInfo?.valid !== false;
+  const investigator = agents.find((a) => a.id === agentId);
+  const valid =
+    title.trim() &&
+    prompt.trim() &&
+    agentId &&
+    cronInfo?.valid !== false &&
+    (workflow !== "investigate" ||
+      (investigator?.modelBackend === "claude-code" &&
+        investigator.capabilities.includes("unattended")));
 
   return (
     <form
@@ -223,6 +239,9 @@ function RoutineForm({ agents, initial, requireId, onCancel, onSubmit }: FormPro
           prompt: prompt.trim(),
           schedule: schedule.trim(),
           freshConversation: fresh,
+          workflow,
+          implementerAgentId: implementerId || null,
+          autoDispatch,
         });
       }}
     >
@@ -275,6 +294,50 @@ function RoutineForm({ agents, initial, requireId, onCancel, onSubmit }: FormPro
         Prompt
         <textarea rows={5} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
       </label>
+      <label>
+        Workflow
+        <select value={workflow} onChange={(e) => setWorkflow(e.target.value as typeof workflow)}>
+          <option value="standard">Standard agent run</option>
+          <option value="investigate">Claude investigation → Codex handoff</option>
+        </select>
+      </label>
+      {workflow === "investigate" && (
+        <>
+          <label>
+            Codex implementer
+            <select value={implementerId} onChange={(e) => setImplementerId(e.target.value)}>
+              <option value="">Record findings only</option>
+              {agents
+                .filter(
+                  (a) => a.modelBackend === "codex-cli" && a.capabilities.includes("unattended")
+                )
+                .map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={autoDispatch}
+              disabled={!implementerId}
+              onChange={(e) => setAutoDispatch(e.target.checked)}
+            />
+            <span>
+              Automatically implement safe findings
+              <small>Only reproducible bugs or maintenance findings at ≥80% confidence</small>
+            </span>
+          </label>
+          {investigator?.modelBackend !== "claude-code" ||
+          !investigator.capabilities.includes("unattended") ? (
+            <p className="error small">
+              Investigation requires a Claude Code agent with Run unattended enabled.
+            </p>
+          ) : null}
+        </>
+      )}
       <label className="check">
         <input type="checkbox" checked={fresh} onChange={(e) => setFresh(e.target.checked)} />
         <span>

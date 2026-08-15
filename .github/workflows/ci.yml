@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NODE_ENV: test
+      AGENT_DB: ":memory:"
+      AGENT_TEST_BACKEND: ollama
+      OLLAMA_HOST: http://127.0.0.1:11434
+      DEEPSEEK_API_KEY: ""
+      TELEGRAM_BOT_TOKEN: ""
+      NTFY_TOPIC: ""
+      ALLOW_CLI_MODEL_TESTS: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+        working-directory: orchestrator
+      - run: npx tsc -b --noEmit
+        working-directory: frontend
+      - run: npm test
+      - run: npm run eval
+      - run: npm run build --workspace orchestrator
+      - run: npm run build --workspace frontend
+      - run: git diff --check

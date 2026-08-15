@@ -8,15 +8,21 @@ import { UsagePanel } from "./UsagePanel";
 import { DigestPanel } from "./DigestPanel";
 import { ActivityLog } from "./ActivityLog";
 import { ApprovalTray } from "./ApprovalTray";
+import { KnowledgePanel } from "./KnowledgePanel";
+import { ControlPanel } from "./ControlPanel";
+import { JobsPanel } from "./JobsPanel";
 import { useAgents } from "./useAgents";
 import "./App.css";
 
-type Tab = "digest" | "config" | "todos" | "routines" | "usage" | "activity";
+type Tab = "digest" | "jobs" | "control" | "config" | "todos" | "knowledge" | "routines" | "usage" | "activity";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "digest", label: "Digest" },
+  { id: "jobs", label: "Jobs" },
+  { id: "control", label: "Control" },
   { id: "config", label: "Config" },
   { id: "todos", label: "Todos" },
+  { id: "knowledge", label: "Knowledge" },
   { id: "routines", label: "Routines" },
   { id: "usage", label: "Usage" },
   { id: "activity", label: "Activity" },
@@ -113,7 +119,10 @@ function App() {
             }} />
           )}
           {tab === "digest" && <DigestPanel agents={agents} onEvent={onEvent} />}
+          {tab === "control" && <ControlPanel onEvent={onEvent} />}
+          {tab === "jobs" && <JobsPanel agents={agents} onEvent={onEvent} />}
           {tab === "todos" && <TodoPanel agents={agents} onEvent={onEvent} />}
+          {tab === "knowledge" && <KnowledgePanel onEvent={onEvent} />}
           {tab === "routines" && <RoutinePanel agents={agents} onEvent={onEvent} />}
           {tab === "usage" && <UsagePanel agents={agents} onEvent={onEvent} />}
           {tab === "activity" && <ActivityLog agents={agents} onEvent={onEvent} />}

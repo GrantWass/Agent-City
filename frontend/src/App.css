@@ -386,18 +386,19 @@ body {
 /* ---- Right rail ------------------------------------------------------------ */
 
 .rail-tabs {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   border-bottom: 1px solid var(--border);
 }
 
 .rail-tab {
-  flex: 1;
-  padding: 12px 4px;
+  min-width: 0;
+  padding: 8px 2px;
   background: none;
   border: none;
   border-bottom: 2px solid transparent;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -723,6 +724,43 @@ legend {
   font-size: 12px;
   color: var(--muted);
 }
+
+/* ---- Activity -------------------------------------------------------------- */
+
+.knowledge {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.knowledge section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.knowledge-card {
+  padding: 10px;
+  background: var(--panel-2);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+.knowledge-card p {
+  margin: 6px 0;
+}
+
+.between { justify-content: space-between; }
+
+.control-panel, .control-panel section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.control-panel { gap: 16px; }
+.control-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.control-line input { width: 72px; padding: 3px 5px; }
 
 /* ---- Activity -------------------------------------------------------------- */
 
@@ -1215,4 +1253,88 @@ legend {
 .tag.running {
   color: var(--accent);
   border-color: rgba(91, 141, 239, 0.4);
+}
+
+.job-card {
+  padding: 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+}
+
+.job-card p {
+  margin: 6px 0;
+  white-space: pre-wrap;
+}
+
+.job-summary {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.job-summary .tag {
+  margin-left: auto;
+}
+
+.job-detail {
+  padding-top: 8px;
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.job-detail pre {
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font: 11px/1.45 ui-monospace, monospace;
+}
+
+.job-warning {
+  color: var(--warn);
+  font-size: 12px;
+}
+
+.trace-line {
+  display: flex;
+  justify-content: space-between;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.chat-job-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--panel-2);
+  font-size: 12px;
+}
+
+.chat-job-status button {
+  margin-left: auto;
+}
+
+.chat-input .task-details-toggle {
+  align-self: center;
+  white-space: nowrap;
+}
+
+.task-details {
+  display: grid;
+  gap: 6px;
+  min-width: 220px;
+}
+
+.task-details textarea {
+  min-height: 42px;
+  font-size: 11px;
 }

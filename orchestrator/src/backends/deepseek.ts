@@ -40,8 +40,12 @@ export const deepseekBackend: ModelBackend = {
     messages: ChatMessage[],
     system: string,
     model: string,
-    tools?: ToolSpec[]
+    tools?: ToolSpec[],
+    request?: { signal?: AbortSignal; maxOutputTokens?: number; thinking?: boolean }
   ): Promise<ChatResult> {
+    if (process.env.NODE_ENV === "test" || process.env.AGENT_TEST_BACKEND === "ollama") {
+      throw new Error("DeepSeek is disabled in tests; use the Ollama backend");
+    }
     const apiKey = process.env.DEEPSEEK_API_KEY;
     if (!apiKey) throw new Error("DEEPSEEK_API_KEY is not set");
 
@@ -55,7 +59,9 @@ export const deepseekBackend: ModelBackend = {
         model,
         messages: toOpenAiMessages(messages, system),
         tools: tools?.length ? toOpenAiTools(tools) : undefined,
+        max_tokens: request?.maxOutputTokens,
       }),
+      signal: request?.signal,
     });
 
     if (!res.ok) {

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { db } from "../src/db.js";
-import { buildDigest } from "../src/digest.js";
+import { buildDigest, summarizeResult } from "../src/digest.js";
 
 function seedAgent(id: string) {
   db.prepare(`INSERT OR IGNORE INTO agents (id, name) VALUES (?, ?)`).run(id, id);
@@ -107,5 +107,31 @@ describe("buildDigest", () => {
     const digest = buildDigest(24);
     expect(digest.routines).toHaveLength(1);
     expect(digest.routines[0]).toMatchObject({ last_status: "done", last_result: "All clear" });
+  });
+
+  it("summarises a fenced-diff result instead of printing a dangling code fence", () => {
+    // A routine result is the agent's last message, and implementers open with a
+    // diff. The digest used to slice mid-fence and show no news at all.
+    const raw = [
+      "```diff",
+      "diff --git a/x.py b/x.py",
+      "@@",
+      "-  bad",
+      "+  good",
+      "```",
+      "",
+      "Fixed the NO-side Kelly denominator.",
+      "",
+      "Opened https://github.com/GrantWass/KalshiQuant/pull/1",
+    ].join("\n");
+
+    expect(summarizeResult(raw)).toBe(
+      "Fixed the NO-side Kelly denominator. — https://github.com/GrantWass/KalshiQuant/pull/1"
+    );
+  });
+
+  it("leaves a plain result alone and passes null through", () => {
+    expect(summarizeResult("All clear")).toBe("All clear");
+    expect(summarizeResult(null)).toBeNull();
   });
 });

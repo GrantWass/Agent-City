@@ -1,6 +1,7 @@
 {
   "name": "agent-console",
   "private": true,
+  "engines": { "node": ">=22 <27" },
   "workspaces": [
     "orchestrator",
     "frontend"
@@ -10,6 +11,8 @@
     "dev:api": "npm run dev --workspace orchestrator",
     "dev:ui": "npm run dev --workspace frontend",
     "test": "npm test --workspace orchestrator",
+    "eval": "npm run eval --workspace orchestrator",
+    "eval:live": "npm run eval:live --workspace orchestrator",
     "chrome": "npm run chrome --workspace orchestrator"
   }
 }

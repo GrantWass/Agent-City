@@ -2,9 +2,11 @@ import { db } from "./db.js";
 import { submitTask } from "./agents.js";
 import { createConversation, getA2AConversationId } from "./conversations.js";
 import { emitEvent } from "./events.js";
-import { notify } from "./notify.js";
 import { getAgent } from "./roster.js";
+import { hasCapability } from "./roster.js";
 import { describeCron, isValidCron, parseCron, previousMatch } from "./cron.js";
+import { enqueueInvestigationWorkflow } from "./workflows.js";
+import { recordProviderFailure, reportIncident } from "./control.js";
 
 export interface Routine {
   id: string;
@@ -18,6 +20,10 @@ export interface Routine {
   last_run_at: string | null;
   last_status: string | null;
   last_result: string | null;
+  workflow: "standard" | "investigate";
+  implementer_agent_id: string | null;
+  auto_dispatch: number;
+  project_id: string | null;
   created_at: string;
 }
 
@@ -41,6 +47,10 @@ export interface RoutineInput {
   schedule?: string;
   freshConversation?: boolean;
   enabled?: boolean;
+  workflow?: "standard" | "investigate";
+  implementerAgentId?: string | null;
+  autoDispatch?: boolean;
+  projectId?: string | null;
 }
 
 function validSchedule(value: unknown, fallback = "0 8 * * *"): string {
@@ -62,8 +72,11 @@ export function createRoutine(input: RoutineInput): Routine {
   if (!input.prompt?.trim()) throw new Error("Routine prompt is required");
 
   db.prepare(
-    `INSERT INTO routines (id, agent_id, title, prompt, schedule, fresh_conversation, enabled)
-     VALUES (@id, @agentId, @title, @prompt, @schedule, @freshConversation, @enabled)`
+    `INSERT INTO routines
+       (id, agent_id, title, prompt, schedule, fresh_conversation, enabled,
+        workflow, implementer_agent_id, auto_dispatch, project_id)
+     VALUES (@id, @agentId, @title, @prompt, @schedule, @freshConversation, @enabled,
+             @workflow, @implementerAgentId, @autoDispatch, @projectId)`
   ).run({
     id,
     agentId: input.agentId,
@@ -72,6 +85,10 @@ export function createRoutine(input: RoutineInput): Routine {
     schedule: validSchedule(input.schedule),
     freshConversation: input.freshConversation ? 1 : 0,
     enabled: input.enabled === false ? 0 : 1,
+    workflow: input.workflow === "investigate" ? "investigate" : "standard",
+    implementerAgentId: input.implementerAgentId || null,
+    autoDispatch: input.autoDispatch ? 1 : 0,
+    projectId: input.projectId ?? (getAgent(input.agentId)?.projectId || null),
   });
 
   emitEvent({ type: "routines" });
@@ -79,7 +96,8 @@ export function createRoutine(input: RoutineInput): Routine {
 }
 
 export function updateRoutine(id: string, patch: RoutineInput): Routine | undefined {
-  if (!getRoutine(id)) return undefined;
+  const before = getRoutine(id);
+  if (!before) return undefined;
 
   const sets: string[] = [];
   const values: unknown[] = [];
@@ -107,6 +125,31 @@ export function updateRoutine(id: string, patch: RoutineInput): Routine | undefi
   if (patch.enabled !== undefined) {
     sets.push("enabled = ?");
     values.push(patch.enabled ? 1 : 0);
+    // Enabling means "begin with the next slot", not "replay a slot missed
+    // while disabled". Establish now as the scheduling baseline only on the
+    // disabled -> enabled transition; ordinary edits retain catch-up semantics.
+    if (patch.enabled && before.enabled === 0) {
+      sets.push("last_run_at = datetime('now')");
+    }
+  }
+  if (patch.workflow !== undefined) {
+    sets.push("workflow = ?");
+    values.push(patch.workflow === "investigate" ? "investigate" : "standard");
+  }
+  if (patch.implementerAgentId !== undefined) {
+    if (patch.implementerAgentId && !getAgent(patch.implementerAgentId)) {
+      throw new Error(`Unknown agent: ${patch.implementerAgentId}`);
+    }
+    sets.push("implementer_agent_id = ?");
+    values.push(patch.implementerAgentId || null);
+  }
+  if (patch.autoDispatch !== undefined) {
+    sets.push("auto_dispatch = ?");
+    values.push(patch.autoDispatch ? 1 : 0);
+  }
+  if (patch.projectId !== undefined) {
+    sets.push("project_id = ?");
+    values.push(patch.projectId || null);
   }
 
   if (sets.length) {
@@ -160,6 +203,12 @@ export function isDue(routine: Routine, now = new Date()): boolean {
 const RETRY_DELAY_MS = 10 * 60 * 1000;
 const retriedToday = new Set<string>();
 
+/** Explicit quota resets cannot recover during the generic ten-minute retry window. */
+export function shouldRetryRoutineError(error: unknown): boolean {
+  const message = String((error as Error)?.message ?? error);
+  return !/(?:hit your limit|quota|rate.?limit)[\s\S]{0,200}\breset(?:s|ting)?\b/i.test(message);
+}
+
 export function runRoutine(routine: Routine, retryContext?: string): number {
   const agent = getAgent(routine.agent_id);
   if (!agent) throw new Error(`Unknown agent: ${routine.agent_id}`);
@@ -167,6 +216,13 @@ export function runRoutine(routine: Routine, retryContext?: string): number {
   const conversationId = routine.fresh_conversation
     ? createConversation(routine.agent_id).id
     : getA2AConversationId(routine.agent_id);
+
+  if (routine.workflow === "investigate" && agent.modelBackend !== "claude-code") {
+    throw new Error("Investigation routines require a Claude Code agent");
+  }
+  if (routine.workflow === "investigate" && !hasCapability(agent, "unattended")) {
+    throw new Error("Investigation routines require unattended worktree isolation");
+  }
 
   const body = `${marker(routine)}\n${routine.prompt}`;
   const text = retryContext
@@ -181,30 +237,52 @@ export function runRoutine(routine: Routine, retryContext?: string): number {
   ).run(routine.id);
   emitEvent({ type: "routines" });
 
-  const recordRun = (status: string, result: string) => {
+  const runRow = db.prepare(
+    `INSERT INTO routine_runs (routine_id,agent_id,project_id,status,started_at)
+     VALUES (?,?,?,'running',datetime('now'))`
+  ).run(routine.id, routine.agent_id, routine.project_id);
+  const routineRunId = Number(runRow.lastInsertRowid);
+
+  if (routine.workflow === "investigate") {
+    return enqueueInvestigationWorkflow({
+      routineId: routine.id,
+      routineRunId,
+      projectId: routine.project_id,
+      investigatorAgentId: routine.agent_id,
+      implementerAgentId: routine.implementer_agent_id,
+      prompt: text,
+      autoDispatch: routine.auto_dispatch === 1,
+    });
+  }
+
+  const recordRun = (status: string, result: string, taskId?: number) => {
     db.prepare(`UPDATE routines SET last_status = ?, last_result = ? WHERE id = ?`).run(
       status,
       result.slice(0, 2000),
       routine.id
     );
+    db.prepare(
+      `UPDATE routine_runs SET status=?,result=?,error=?,task_id=COALESCE(?,task_id),
+       finished_at=datetime('now') WHERE id=?`
+    ).run(status, status === "done" ? result.slice(0, 4000) : null,
+      status === "error" ? result.slice(0, 4000) : null, taskId ?? null, routineRunId);
     emitEvent({ type: "routines" });
   };
 
-  return submitTask(routine.agent_id, text, {
+  let taskId = 0;
+  taskId = submitTask(routine.agent_id, text, {
     conversationId,
     onDone: (result) => {
-      recordRun("done", result);
-      notify(agent.name, result);
+      recordRun("done", result, taskId);
     },
     onError: (err) => {
-      recordRun("error", err.message);
-      notify(agent.name, `Routine failed: ${err.message}`, {
-        priority: "high",
-        tags: "warning",
-      });
+      recordRun("error", err.message, taskId);
+      const reset = recordProviderFailure(agent.modelBackend, err);
+      void reportIncident(`routine:${routine.id}:${reset ? "provider" : "failure"}`,
+        `${agent.name} routine failed`, err.message, "high");
       // One-shot retry per routine per day.
       const key = `${routine.id}:${new Date().toDateString()}`;
-      if (!retriedToday.has(key)) {
+      if (!reset && shouldRetryRoutineError(err) && !retriedToday.has(key)) {
         retriedToday.add(key);
         setTimeout(() => {
           const fresh = getRoutine(routine.id);
@@ -213,6 +291,8 @@ export function runRoutine(routine: Routine, retryContext?: string): number {
       }
     },
   });
+  db.prepare(`UPDATE routine_runs SET task_id=? WHERE id=?`).run(taskId, routineRunId);
+  return taskId;
 }
 
 /** Ticks every minute and runs whatever cron slot has come due since the last run. */

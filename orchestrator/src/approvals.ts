@@ -6,7 +6,8 @@ import { notify } from "./notify.js";
 // lookups are theirs to make, and only changing something on disk pauses for
 // the user. Names are matched unanchored so an MCP server's prefixed tool
 // (mcp__workspace__write_file) is caught too.
-const DESTRUCTIVE_TOOL_PATTERN = /(write_file|edit_file|move_file|delete|remove)/i;
+const DESTRUCTIVE_TOOL_PATTERN =
+  /(write|edit|move|delete|remove|create|update|execute|run_command|send|publish|deploy|merge|browser_(click|type|press|select|drag|upload))/i;
 
 export function isDestructive(toolName: string): boolean {
   return DESTRUCTIVE_TOOL_PATTERN.test(toolName);

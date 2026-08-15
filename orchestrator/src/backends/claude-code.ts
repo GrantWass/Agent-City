@@ -25,6 +25,7 @@ export interface ClaudeCodeOptions {
    * the `unattended` capability in roster.ts for why the two travel together.
    */
   skipPermissions?: boolean;
+  signal?: AbortSignal;
 }
 
 export function runClaudeCode(
@@ -32,6 +33,9 @@ export function runClaudeCode(
   cwd: string,
   options: ClaudeCodeOptions = {}
 ): Promise<ClaudeCodeResult> {
+  if (process.env.NODE_ENV === "test" && process.env.ALLOW_CLI_MODEL_TESTS !== "1") {
+    return Promise.reject(new Error("Claude Code execution is disabled in tests; use Ollama or set ALLOW_CLI_MODEL_TESTS=1"));
+  }
   // --allowedTools is an allowlist, not an addition: listing only Bash silently
   // stripped the CLI's built-in WebFetch/WebSearch. acceptEdits auto-approves file
   // edits; Bash is not hard-sandboxed, so keep task scope in mind.
@@ -57,6 +61,8 @@ export function runClaudeCode(
     // stdin must be closed explicitly: claude waits ~3s for piped stdin and can
     // fail in headless runs if the pipe is left open.
     const child = spawn("claude", args, { cwd, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+    const abort = () => child.kill("SIGTERM");
+    options.signal?.addEventListener("abort", abort, { once: true });
     let stdout = "";
     let stderr = "";
 
@@ -73,6 +79,11 @@ export function runClaudeCode(
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      options.signal?.removeEventListener("abort", abort);
+      if (options.signal?.aborted) {
+        reject(new Error("Task cancelled"));
+        return;
+      }
       if (code !== 0) {
         // Include both streams: stderr often holds only harmless warnings
         // (e.g. the stdin-wait notice) while the real error is in stdout.

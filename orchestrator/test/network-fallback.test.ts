@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isFallbackWorthy, isNetworkError } from "../src/agents.js";
+import { isFallbackWorthy, isNetworkError, isRetryableTaskError } from "../src/agents.js";
 
 describe("isNetworkError", () => {
   it("recognizes connectivity failures", () => {
@@ -24,5 +24,14 @@ describe("isFallbackWorthy", () => {
     expect(isFallbackWorthy(new Error("fetch failed"))).toBe(true);
     expect(isFallbackWorthy(new Error("DeepSeek request failed: 401 unauthorized"))).toBe(false);
     expect(isFallbackWorthy(new Error("Unknown agent: bogus"))).toBe(false);
+  });
+});
+
+describe("isRetryableTaskError", () => {
+  it("retries transient provider failures but not deterministic validation failures", () => {
+    expect(isRetryableTaskError(new Error("provider overloaded"))).toBe(true);
+    expect(isRetryableTaskError(new Error("rate limit exceeded"))).toBe(true);
+    expect(isRetryableTaskError(new Error("validation command failed"))).toBe(false);
+    expect(isRetryableTaskError(new Error("protected path changed"))).toBe(false);
   });
 });

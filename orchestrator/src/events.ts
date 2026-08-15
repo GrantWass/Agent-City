@@ -35,7 +35,11 @@ export type AgentEvent =
   | { type: "roster" }
   | { type: "todos" }
   | { type: "routines" }
-  | { type: "usage"; agentId: string };
+  | { type: "knowledge" }
+  | { type: "control" }
+  | { type: "usage"; agentId: string }
+  | { type: "trace"; taskId: number; agentId: string; eventType: string }
+  | { type: "tasks"; agentId?: string };
 
 export const bus = new EventEmitter();
 

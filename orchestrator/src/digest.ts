@@ -8,7 +8,8 @@ import { db } from "./db.js";
  */
 
 export interface RoutineRun {
-  id: string;
+  id: number;
+  routine_id: string | null;
   title: string;
   agent_id: string;
   last_run_at: string | null;
@@ -63,17 +64,46 @@ function cutoff(hours: number): string {
   return new Date(Date.now() - hours * 3600_000).toISOString().replace("T", " ").slice(0, 19);
 }
 
+/**
+ * A routine result is whatever the agent last said, which can open with a fenced
+ * diff — the digest then printed a code fence with no closing one and no news in
+ * it. Keep the first line that reads like prose, and the PR link if there is one.
+ */
+export function summarizeResult(result: string | null): string | null {
+  if (!result) return result;
+  const lines = result.split("\n").map((line) => line.trim());
+  let depth = 0;
+  const prose: string[] = [];
+  for (const line of lines) {
+    if (line.startsWith("```")) { depth = depth === 0 ? 1 : 0; continue; }
+    if (depth === 0 && line && !line.startsWith("diff ") && !line.startsWith("@@")) prose.push(line);
+  }
+  const headline = prose.find((line) => line.length > 1) ?? "";
+  const link = result.match(/https:\/\/github\.com\/\S+\/pull\/\d+/)?.[0];
+  const summary = [headline.slice(0, 200), link].filter(Boolean).join(" — ");
+  return summary || result.slice(0, 200);
+}
+
 export function buildDigest(hours: number = 24): Digest {
   const safeHours = Number.isFinite(hours) && hours > 0 ? Math.min(hours, 24 * 30) : 24;
   const since = cutoff(safeHours);
 
   const routines = db
     .prepare(
-      `SELECT id, title, agent_id, last_run_at, last_status, last_result
-       FROM routines WHERE last_run_at IS NOT NULL AND last_run_at >= ?
-       ORDER BY last_run_at DESC`
+      `SELECT rr.id,rr.routine_id,COALESCE(r.title,rr.routine_id,'Routine') AS title,rr.agent_id,
+       COALESCE(rr.started_at,rr.created_at) AS last_run_at,rr.status AS last_status,
+       COALESCE(rr.result,rr.error) AS last_result
+       FROM routine_runs rr LEFT JOIN routines r ON r.id=rr.routine_id
+       WHERE rr.created_at >= ?
+       UNION ALL
+       SELECT 0 AS id,r.id AS routine_id,r.title,r.agent_id,r.last_run_at,r.last_status,r.last_result
+       FROM routines r
+       WHERE r.last_run_at >= ?
+         AND NOT EXISTS (SELECT 1 FROM routine_runs rr WHERE rr.routine_id=r.id AND rr.created_at >= ?)
+       ORDER BY last_run_at DESC LIMIT 100`
     )
-    .all(since) as RoutineRun[];
+    .all(since, since, since) as RoutineRun[];
+  for (const run of routines) run.last_result = summarizeResult(run.last_result);
 
   const counts = db
     .prepare(

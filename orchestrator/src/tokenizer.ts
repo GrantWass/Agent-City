@@ -29,6 +29,11 @@ const MODEL_CONFIGS: Record<string, ModelContextConfig> = {
     contextWindow: 200000, // Very large; handled differently
     estimatedTokensPerWord: 1.0, // Claude is efficient
   },
+  codex: {
+    name: "Codex CLI",
+    contextWindow: 200000,
+    estimatedTokensPerWord: 1.0,
+  },
 };
 
 export function getModelConfig(model: string): ModelContextConfig {

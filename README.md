@@ -13,8 +13,13 @@ it is editable from the UI. Nothing about an agent lives in code.
   the tool an agent is currently running.
 - **Conversations** — per-agent threads with a context meter, so you can see how
   much of the history budget a thread is using before it starts summarizing.
+- **Jobs** — every message and background assignment is a durable job. See whether
+  it is queued, running, retrying, complete, failed, or cancelled; inspect its
+  execution trace; and cancel work without losing the conversation.
+  Structured-output validation warnings appear on the job rather than being
+  silently discarded.
 - **Config** — name, role, category, system prompt, model, workspace directory,
-  and tools. One model list covers Claude Code, DeepSeek and whatever you have
+  and tools. One model list covers Codex CLI, Claude Code, DeepSeek and whatever you have
   pulled in Ollama; picking one sets its backend for you. Add, disable, or delete
   agents here.
 - **Digest** — what happened while you weren't watching: routines that ran and
@@ -49,11 +54,11 @@ Seeded on first run into an empty database, then yours to change:
 
 | Agent | Category | Role | Backend |
 |---|---|---|---|
-| **Orchestrator** | Core | Routes work to the others; owns the shared todo list | Ollama |
-| **Coder** | Coding | Writes code and builds reusable MCP tools for other agents | Claude Code CLI |
-| **Maintainer** | Coding | Improves this project itself | Claude Code CLI |
-| **Coursework** | Personal | Canvas courses, assignments, deadlines | Ollama |
-| **Cloud** | Personal | AWS spend — what it costs and what changed | Ollama |
+| **Orchestrator** | Core | Routes work to the others; owns the shared todo list | Codex CLI |
+| **Coder** | Coding | Writes code and builds reusable MCP tools for other agents | Codex CLI |
+| **Maintainer** | Coding | Improves this project itself | Codex CLI |
+| **Coursework** | Personal | Canvas courses, assignments, deadlines | Codex CLI |
+| **Cloud** | Personal | AWS spend — what it costs and what changed | Codex CLI |
 
 Categories are free text — rename them, or add your own, in an agent's config.
 
@@ -69,7 +74,7 @@ drives a browser unless you turn it on.
 - **Local-model agents** get `web.js`: `fetch_url` and `search_web`, roughly 300
   tokens a call, no API key needed (DuckDuckGo by default; set `BRAVE_API_KEY` or
   `TAVILY_API_KEY` to upgrade).
-- **claude-code agents** get the CLI's own `WebFetch` and `WebSearch`.
+- **Codex CLI and Claude Code agents** use their CLI's own web capabilities.
 - When a service matters, the durable move is to have the Coder write an MCP
   server against its API — cheaper, testable, and it survives redesigns.
 
@@ -110,7 +115,8 @@ behavior is configuration rather than a hardcoded agent id:
 - **Read & add todos** — see the shared list and put items on it
 - **Manage todos** — complete and assign items; best kept on a single agent
 - **Build new tools** — write tool servers and attach them to other agents
-- **Apply directives** — act on `REGISTER_TOOL:` / `TODO:` lines in its replies
+- **Apply structured actions** — validate and apply proposed todos or tool
+  registrations from a versioned agent result
 - **Run unattended** — for scheduled coding work, see below
 
 **Connected tools** are MCP servers picked from a list — the shipped integrations,
@@ -133,14 +139,14 @@ Shipped integrations:
 
 Setting an agent's **workspace directory** gives it scoped file access on any
 backend. How much depends on the model: agents under a 32k context window get
-read, write, edit and list; larger ones (DeepSeek, Claude Code) also get
+read, write, edit and list; larger ones (Codex CLI, DeepSeek, Claude Code) also get
 `search_files`, `directory_tree` and batch reads, since the fuller set costs
 ~3.2k tokens of tool spec.
 
 Credential files are refused regardless of workspace — `.env`, `.creds*`,
 `.netrc`, `id_rsa`, `*.pem`, `secrets.*` and similar. Directory listings still
 show the names; only the contents are blocked. This applies to the MCP tool path;
-claude-code agents use the CLI's own permission system instead.
+coding CLI agents use their CLI's own permission system instead.
 
 ## Unattended coding runs
 
@@ -167,6 +173,55 @@ An unattended run happens in a **throwaway git worktree** branched from
 
 The two halves are deliberately one flag. Skipping permissions *without* the
 isolation is the combination that loses work, so the UI does not offer it.
+
+## How interaction works
+
+Messaging still starts in the center conversation panel. Sending a message now
+creates a durable job and immediately shows its job number, queue state, and
+attempt count below the conversation. You can keep using plain-language prompts,
+or choose **Add success criteria** to provide newline-separated acceptance
+criteria and constraints. Those fields are delivered as a structured task
+contract instead of being blended into agent personality instructions.
+
+The **Jobs** tab shows work from every source: chat, todos, routines, delegation,
+and investigation workflows. Open a job to see its trace and final result. A job
+survives an orchestrator restart; an interrupted lease returns to the queue. A
+cancel request prevents queued work from starting and records cancellation for
+running work when the current model call returns.
+
+Risky tools—including filesystem mutation, command execution, sending,
+publishing, deploying, merging, and browser interaction—pause in the approval
+tray unless that exact tool is trusted for that agent. Pending approval promises
+cannot survive a process restart, so stale requests are marked timed out and a
+recovered job asks again if it still needs the action.
+
+Agent outputs may include a versioned `agent-result` JSON block containing
+artifacts and proposed actions. Unstructured action directives are rejected.
+
+## Investigation handoffs and durable knowledge
+
+A routine can run as a **Claude investigation → Codex handoff**. The Claude
+agent must have Run unattended enabled: it receives a disposable worktree where
+it may write scratch scripts, instrument code, and temporarily change the
+implementation to test a hypothesis. That worktree is discarded after the run,
+never committed or passed to the implementer.
+
+The investigator returns a structured finding with evidence, reproduction,
+acceptance criteria, risks, confidence, and possible recurring themes. The
+finding is always recorded. Automatic Codex dispatch is narrower: it requires a
+Codex implementer with Run unattended enabled, at least 80% confidence, and a
+finding classified as a reproducible bug or focused maintenance change. Features,
+architecture changes, migrations, destructive work, and ambiguous behavior stay
+proposed for review.
+
+Codex starts from a clean worktree, independently verifies the evidence, then
+implements and pushes through the normal compare-link workflow. The Knowledge
+tab keeps three different kinds of memory separate:
+
+- **Findings** are evidence-backed observations and implementation handoffs.
+- **Themes** aggregate repeated findings and become established at three links.
+- **Decisions** record durable choices, rationale, and supersession rather than
+  treating conversational speculation as policy.
 
 ### Keeping it running
 
@@ -196,12 +251,14 @@ on time or late.
 ## Prerequisites
 
 - **Node.js 22+**
-- **[Ollama](https://ollama.com)** running locally with the default model pulled:
+- *(Optional)* **[Ollama](https://ollama.com)** for local fallback, with a model pulled:
   ```sh
   ollama pull qwen3:8b
   ```
-- **[Claude Code CLI](https://claude.com/claude-code)** installed and logged in
-  (`claude` on your PATH) — powers the claude-code agents
+- **[Codex CLI](https://developers.openai.com/codex/cli/)** installed and logged in
+  (`codex` on your PATH) — powers the default coding agents
+- *(Optional)* **Claude Code CLI** installed and logged in (`claude` on your PATH)
+  — keeps the Claude Code backend available
 - *(Optional)* A **DeepSeek API key** to switch agents to a DeepSeek model
 
 ## Setup
@@ -221,12 +278,32 @@ Optional environment (`orchestrator/.env`):
 | `DEEPSEEK_API_KEY` | Enables the DeepSeek backend |
 | `CANVAS_API_TOKEN`, `CANVAS_BASE_URL` | Canvas integration for the Coursework agent |
 | `NTFY_TOPIC` | Push notifications for routine results and approvals |
+| `TELEGRAM_BOT_TOKEN` | Optional Telegram bot token for the Orchestrator concierge |
+| `TELEGRAM_ALLOWED_USER_ID` | Only this Telegram account may message the concierge |
+| `TELEGRAM_BRIEFING_SCHEDULE` | Local-time cron for the consolidated briefing (default `0 8 * * *`) |
 | `BRAVE_API_KEY` / `TAVILY_API_KEY` | Better web search than the keyless default |
 | `BROWSER_CDP_URL` | Where Chrome exposes DevTools (default `http://localhost:9222`) |
 | `ROUTINES_DISABLED` | Set to skip scheduled routines (useful in development) |
 | `AGENT_DB` | Override the SQLite path (tests use `:memory:`) |
 
 ## Tests
+
+```sh
+npm test              # deterministic unit and integration suite
+npm run eval          # orchestration contract and regression catalog
+npm run eval:live     # run and score the behavioral catalog with local Ollama
+```
+
+Tests set `AGENT_TEST_BACKEND=ollama`, remove the DeepSeek API key, and block
+DeepSeek requests. Codex and Claude CLI execution is also blocked in tests unless
+an explicit integration test sets `ALLOW_CLI_MODEL_TESTS=1`; their parser tests
+remain offline. `OLLAMA_TEST_MODEL` selects the local test model and defaults to
+`qwen3:8b`.
+
+`eval:live` is intentionally separate from CI: it makes two local Ollama calls
+per scenario and never calls DeepSeek, Codex, or Claude. Set `OLLAMA_EVAL_LIMIT`
+for a shorter run, or `OLLAMA_EVAL_IDS=id-one,id-two` for selected scenarios.
+CI has no cloud credentials and blocks coding CLI execution.
 
 ```sh
 npm test --workspace orchestrator   # vitest, in-memory DB

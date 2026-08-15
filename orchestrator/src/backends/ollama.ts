@@ -41,7 +41,8 @@ export const ollamaBackend: ModelBackend = {
     messages: ChatMessage[],
     system: string,
     model: string,
-    tools?: ToolSpec[]
+    tools?: ToolSpec[],
+    request?: { signal?: AbortSignal; maxOutputTokens?: number; thinking?: boolean }
   ): Promise<ChatResult> {
     const res = await fetch(`${OLLAMA_HOST}/api/chat`, {
       method: "POST",
@@ -51,8 +52,13 @@ export const ollamaBackend: ModelBackend = {
         messages: toOllamaMessages(messages, system),
         tools: tools?.length ? toOllamaTools(tools) : undefined,
         stream: false,
-        options: { num_ctx: OLLAMA_NUM_CTX },
+        think: request?.thinking,
+        options: {
+          num_ctx: OLLAMA_NUM_CTX,
+          num_predict: request?.maxOutputTokens,
+        },
       }),
+      signal: request?.signal,
     });
 
     if (!res.ok) {

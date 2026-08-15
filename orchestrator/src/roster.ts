@@ -32,12 +32,12 @@ export const CAPABILITIES = [
   "toolsmith",
   "todos",
   "todos-owner",
-  "directives",
+  "actions",
   "unattended",
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 
-export type BackendChoice = BackendId | "claude-code";
+export type BackendChoice = BackendId | "claude-code" | "codex-cli";
 
 export interface AgentDef {
   id: string;
@@ -46,8 +46,9 @@ export interface AgentDef {
   systemPrompt: string;
   modelBackend: BackendChoice;
   model: string;
-  /** Working directory for claude-code agents; defaults to a per-agent sandbox. */
+  /** Working directory for coding CLI agents; defaults to a per-agent sandbox. */
   workspaceDir: string | null;
+  projectId: string | null;
   mcpServerSpecs: McpServerSpec[];
   capabilities: Capability[];
   /** Tool names this agent may run without an approval prompt. */
@@ -67,6 +68,7 @@ interface AgentRow {
   model_backend: string;
   model: string;
   workspace_dir: string | null;
+  project_id: string | null;
   mcp_servers: string;
   capabilities: string;
   auto_approve: string;
@@ -94,6 +96,7 @@ function toDef(row: AgentRow): AgentDef {
     modelBackend: row.model_backend as BackendChoice,
     model: row.model,
     workspaceDir: row.workspace_dir,
+    projectId: row.project_id ?? null,
     mcpServerSpecs: parseJsonArray<McpServerSpec>(row.mcp_servers),
     capabilities: parseJsonArray<string>(row.capabilities).filter((c): c is Capability =>
       (CAPABILITIES as readonly string[]).includes(c)
@@ -123,7 +126,7 @@ export function agentServers(agent: AgentDef): McpServerConfig[] {
   return agent.mcpServerSpecs.map(resolveServer);
 }
 
-/** The workspace a claude-code agent runs in. */
+/** The workspace a coding CLI agent runs in. */
 export function agentWorkspace(agent: AgentDef): string {
   return agent.workspaceDir ?? path.join(SANDBOX_ROOT, agent.id);
 }
@@ -193,6 +196,7 @@ export interface AgentInput {
   modelBackend?: string;
   model?: string;
   workspaceDir?: string | null;
+  projectId?: string | null;
   mcpServerSpecs?: McpServerSpec[];
   capabilities?: string[];
   autoApprove?: string[];
@@ -214,18 +218,19 @@ export function createAgent(input: AgentInput): AgentDef {
 
   db.prepare(
     `INSERT INTO agents
-       (id, name, role, system_prompt, model_backend, model, workspace_dir,
+       (id, name, role, system_prompt, model_backend, model, workspace_dir, project_id,
         mcp_servers, capabilities, auto_approve, category, enabled, sort_order)
-     VALUES (@id, @name, @role, @systemPrompt, @modelBackend, @model, @workspaceDir,
+     VALUES (@id, @name, @role, @systemPrompt, @modelBackend, @model, @workspaceDir, @projectId,
              @mcpServers, @capabilities, @autoApprove, @category, @enabled, @sortOrder)`
   ).run({
     id,
     name: input.name?.trim() || id,
     role: input.role ?? "",
     systemPrompt: input.systemPrompt ?? "",
-    modelBackend: input.modelBackend ?? "ollama",
-    model: input.model ?? "qwen3:8b",
+    modelBackend: input.modelBackend ?? "codex-cli",
+    model: input.model ?? "codex",
     workspaceDir: input.workspaceDir ?? null,
+    projectId: input.projectId ?? null,
     mcpServers: JSON.stringify(input.mcpServerSpecs ?? []),
     capabilities: JSON.stringify(input.capabilities ?? []),
     autoApprove: JSON.stringify(input.autoApprove ?? []),
@@ -246,6 +251,7 @@ const UPDATABLE: Record<string, (v: unknown) => unknown> = {
   modelBackend: (v) => String(v),
   model: (v) => String(v),
   workspaceDir: (v) => (v === null || v === "" ? null : String(v)),
+  projectId: (v) => (v === null || v === "" ? null : String(v)),
   mcpServerSpecs: (v) => JSON.stringify(v ?? []),
   capabilities: (v) => JSON.stringify(v ?? []),
   autoApprove: (v) => JSON.stringify(v ?? []),
@@ -261,6 +267,7 @@ const COLUMN: Record<string, string> = {
   modelBackend: "model_backend",
   model: "model",
   workspaceDir: "workspace_dir",
+  projectId: "project_id",
   mcpServerSpecs: "mcp_servers",
   capabilities: "capabilities",
   autoApprove: "auto_approve",
@@ -340,13 +347,11 @@ const DEFAULT_AGENTS: AgentInput[] = [
     id: "orchestrator",
     name: "Orchestrator",
     role: "Routes work to the other agents and owns the shared todo list",
-    modelBackend: "ollama",
-    model: "qwen3:8b",
+    modelBackend: "codex-cli",
+    model: "codex",
     category: "Core",
     // Any agent can record a todo; only this one acts on the list.
     capabilities: ["todos", "todos-owner"],
-    // qwen3:8b has 16k of context — fetch/search cost ~300 tokens a call, while a
-    // browser snapshot runs to 9k. Small models get the light tools only.
     mcpServerSpecs: [{ id: "web", kind: "node", script: path.join(INTEGRATIONS_DIR, "web.js") }],
     systemPrompt:
       "You are the orchestrator. You answer the user directly when you can, and " +
@@ -365,11 +370,11 @@ const DEFAULT_AGENTS: AgentInput[] = [
     id: "coder",
     name: "Coder",
     role: "Writes code and builds reusable MCP tools for other agents",
-    modelBackend: "claude-code",
-    model: "claude-code",
+    modelBackend: "codex-cli",
+    model: "codex",
     workspaceDir: MCP_SERVERS_DIR,
     category: "Coding",
-    capabilities: ["toolsmith", "directives", "todos"],
+    capabilities: ["toolsmith", "actions", "todos"],
     systemPrompt:
       "You write code, and in particular you build small single-purpose MCP tool " +
       "servers that other agents can use. Keep each tool focused; verify it runs " +
@@ -382,11 +387,11 @@ const DEFAULT_AGENTS: AgentInput[] = [
     id: "maintainer",
     name: "Maintainer",
     role: "Improves this orchestrator project itself",
-    modelBackend: "claude-code",
-    model: "claude-code",
+    modelBackend: "codex-cli",
+    model: "codex",
     workspaceDir: REPO_ROOT,
     category: "Coding",
-    capabilities: ["directives", "todos"],
+    capabilities: ["actions", "todos"],
     systemPrompt:
       "You improve this agent orchestrator project: its code, tools, prompts, and UI. " +
       "Your workspace is the project repository. Prefer small, verified diffs. If you " +
@@ -397,8 +402,8 @@ const DEFAULT_AGENTS: AgentInput[] = [
     id: "coursework",
     name: "Coursework",
     role: "Canvas courses, assignments and deadlines",
-    modelBackend: "ollama",
-    model: "qwen3:8b",
+    modelBackend: "codex-cli",
+    model: "codex",
     category: "Personal",
     capabilities: ["todos"],
     mcpServerSpecs: [
@@ -417,12 +422,11 @@ const DEFAULT_AGENTS: AgentInput[] = [
     id: "cloud",
     name: "Cloud",
     role: "AWS spend — what it costs and what changed",
-    modelBackend: "ollama",
-    model: "qwen3:8b",
+    modelBackend: "codex-cli",
+    model: "codex",
     category: "Personal",
     capabilities: ["todos"],
-    // The cost tools return rendered summaries rather than Cost Explorer's JSON,
-    // which is what makes this workable on a 16k local model.
+    // Rendered summaries keep the output focused and cheap to consume.
     mcpServerSpecs: [
       { id: "aws-cost", kind: "node", script: path.join(INTEGRATIONS_DIR, "aws-cost.js") },
     ],

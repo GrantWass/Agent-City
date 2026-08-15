@@ -159,6 +159,18 @@ export function previousMatch(
   return null;
 }
 
+/** The next matching local-time slot strictly after `from`. */
+export function nextMatch(fields: CronFields, from: Date = new Date(), lookaheadDays = 370): Date | null {
+  const cursor = new Date(from.getTime());
+  cursor.setSeconds(0, 0);
+  cursor.setTime(cursor.getTime() + MINUTE_MS);
+  for (let i = 0; i <= lookaheadDays * 24 * 60; i++) {
+    if (matches(fields, cursor)) return new Date(cursor.getTime());
+    cursor.setTime(cursor.getTime() + MINUTE_MS);
+  }
+  return null;
+}
+
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 /** Plain-language summary for the UI, so a cron string isn't the only affordance. */

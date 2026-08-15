@@ -38,9 +38,26 @@ export interface WorktreeHandle {
   links: string[];
 }
 
+/**
+ * What the branch should say for itself. The commit subject, the PR title and
+ * the PR body are three different audiences, and deriving all three from the
+ * task text — as this did — titled every PR with the instruction the agent was
+ * given rather than the work it did.
+ */
+export interface WorktreeReport {
+  /** Commit subject and PR title: what changed, in one line. */
+  title: string;
+  /** What the agent concluded and did — the top of the PR body. */
+  outcome: string;
+  /** Reviewer background (evidence, reproduction, risks), folded away. */
+  details?: string;
+}
+
 export interface WorktreeResult {
   /** A GitHub "open a PR" link, when the branch reached the remote. */
   compareUrl?: string;
+  /** The created pull request URL when GitHub CLI is authenticated. */
+  prUrl?: string;
   branch: string;
   pushed: boolean;
   filesChanged: number;
@@ -48,6 +65,28 @@ export interface WorktreeResult {
   empty: boolean;
   /** Why the branch did not reach the remote, if it did not. */
   note?: string;
+}
+
+/** First non-empty line, so a title never comes out blank or fenced. */
+function firstLine(text: string): string {
+  return text.split("\n").map((line) => line.trim())
+    .find((line) => line && !line.startsWith("```")) ?? "";
+}
+
+/**
+ * The reviewer's verdict first, the investigator's background folded away. The
+ * previous body led with the prompt the implementer was given, which measured
+ * 72-82% of the text on the first three real PRs and buried the outcome.
+ */
+function renderPrBody(outcome: string, details?: string): string {
+  const body = [outcome.trim()];
+  if (details?.trim()) {
+    body.push(
+      `<details>\n<summary>Investigator's finding</summary>\n\n${details.trim()}\n</details>`
+    );
+  }
+  body.push("🤖 Opened by Agent Console. Verify before merging.");
+  return body.join("\n\n").slice(0, 8000);
 }
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
@@ -124,9 +163,25 @@ function stamp(now = new Date()): string {
  * Installing them per run would cost minutes and gigabytes, so link to the ones
  * the user's checkout already has. Linked rather than copied, and only where the
  * worktree has a package.json but no node_modules of its own.
+ *
+ * Python venvs get the same treatment. Without it the worktree has no pytest at
+ * all — one implementer reported "pytest was unavailable" and shipped a change to
+ * live trading gating logic validated by nothing but a hand-traced scenario.
  */
 function linkDependencies(repoDir: string, worktreeDir: string): string[] {
   const created: string[] = [];
+  for (const name of [".venv", "venv"]) {
+    const source = path.join(repoDir, name);
+    const link = path.join(worktreeDir, name);
+    if (fs.existsSync(source) && !fs.existsSync(link)) {
+      try {
+        fs.symlinkSync(source, link, "dir");
+        created.push(link);
+      } catch {
+        /* the agent loses its interpreter, not the run */
+      }
+    }
+  }
   const stack = [""];
   while (stack.length) {
     const relative = stack.pop()!;
@@ -163,8 +218,8 @@ function linkDependencies(repoDir: string, worktreeDir: string): string[] {
 
 /**
  * Branch off origin's default branch in a scratch worktree. Returns null when the
- * directory is not a git repo, in which case the caller should run in place —
- * isolation is a bonus for a non-repo workspace, not a requirement.
+ * directory is not a git repo. Unattended callers must treat that as a hard stop;
+ * silently running a permissionless agent in the user's checkout is never safe.
  */
 export async function openWorktree(
   repoDir: string,
@@ -208,9 +263,17 @@ export async function openWorktree(
  */
 export async function finishWorktree(
   handle: WorktreeHandle,
-  summary: string
+  report: WorktreeReport,
+  protectedPaths: string[] = [],
+  createPullRequest = true
 ): Promise<WorktreeResult> {
   const { dir, branch, repoDir } = handle;
+  const title = firstLine(report.title) || "Agent-proposed change";
+  // The worktree is deleted a few lines below, so any absolute path the agent
+  // quoted is a dead link by the time anyone reads the PR. Make them relative.
+  const localPath = new RegExp(`${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/?`, "g");
+  const outcome = report.outcome.replace(localPath, "");
+  const details = report.details?.replace(localPath, "");
 
   // Drop the dependency symlinks first. Left in place, `add -A` commits them as
   // symlink blobs and every PR carries a stray node_modules entry — which is
@@ -239,16 +302,26 @@ export async function finishWorktree(
   }
 
   if (staged) {
-    const subject = summary.split("\n")[0].slice(0, 72) || "Unattended agent run";
     await git(dir, "-c", "user.name=Agent Console", "-c", "user.email=agent@localhost", "commit",
-      "--quiet", "-m", subject, "-m", summary.slice(0, 4000));
+      "--quiet", "-m", title.slice(0, 72), "-m", outcome.slice(0, 4000));
   }
 
   // Count against the base so the total reflects the agent's own commits too.
   const changed = await git(dir, "diff", "--name-only", `${handle.baseSha}..HEAD`);
   const filesChanged = changed ? changed.split("\n").length : 0;
+  const protectedDefaults = [".env", ".env.local", ".env.production", "secrets.json", "id_rsa"];
+  const patterns = [...protectedDefaults, ...protectedPaths];
+  const touched = (changed ? changed.split("\n") : []).filter((file) =>
+    patterns.some((pattern) => {
+      const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+      return new RegExp(`(^|/)${escaped}$`, "i").test(file);
+    })
+  );
+  if (touched.length) {
+    throw new Error(`Refusing to push protected path changes: ${touched.join(", ")}`);
+  }
 
-  try {
+  if (createPullRequest) try {
     await git(dir, "push", "--quiet", "-u", "origin", branch);
   } catch (err) {
     return {
@@ -261,6 +334,7 @@ export async function finishWorktree(
   }
 
   let compareUrl: string | undefined;
+  let prUrl: string | undefined;
   try {
     const slug = githubSlug(await git(repoDir, "remote", "get-url", "origin"));
     if (slug) compareUrl = `https://github.com/${slug}/compare/${branch}?expand=1`;
@@ -268,8 +342,41 @@ export async function finishWorktree(
     /* a missing remote costs the link, not the branch */
   }
 
+  try {
+    const { stdout } = await run(
+      "gh",
+      ["pr", "create", "--head", branch, "--base", handle.defaultBranch,
+        "--title", title.slice(0, 120), "--body", renderPrBody(outcome, details)],
+      { cwd: repoDir, env: process.env, maxBuffer: 1024 * 1024 }
+    );
+    prUrl = stdout.trim().match(/https:\/\/github\.com\/\S+\/pull\/\d+/)?.[0];
+  } catch {
+    // The pushed branch and compare URL remain recoverable without gh auth.
+  }
+
   await removeWorktree(handle);
-  return { compareUrl, branch, pushed: true, filesChanged, empty: false };
+  return { compareUrl, prUrl, branch, pushed: true, filesChanged, empty: false };
+}
+
+export async function validateWorktree(dir: string, commands: string[]): Promise<void> {
+  for (const command of commands.slice(0, 20)) {
+    if (!command.trim()) continue;
+    try {
+      // `sh -c`, not `-lc`: a login shell re-resolves PATH from the user's
+      // profile and picked a different node than the service runs (v24 against
+      // a v22 build), so every DB-touching test failed on a native module ABI
+      // mismatch. Validation must run on the runtime the service itself uses.
+      await run("/bin/sh", ["-c", command], {
+        cwd: dir,
+        env: { ...process.env, CI: "1" },
+        timeout: 10 * 60_000,
+        maxBuffer: 1024 * 1024 * 16,
+      });
+    } catch (error) {
+      const detail = (error as { stderr?: string; message?: string }).stderr || (error as Error).message;
+      throw new Error(`Project validation failed (${command}): ${String(detail).slice(0, 2000)}`);
+    }
+  }
 }
 
 export async function removeWorktree(handle: WorktreeHandle): Promise<void> {
@@ -285,5 +392,8 @@ export function describeResult(result: WorktreeResult): string {
   if (result.empty) return `\n\n_No files changed — nothing to commit._`;
   if (!result.pushed) return `\n\n⚠️ ${result.note}`;
   const files = `${result.filesChanged} file${result.filesChanged === 1 ? "" : "s"}`;
-  return `\n\n📦 Committed ${files} to \`${result.branch}\`\n→ [Open a pull request](${result.compareUrl})`;
+  const link = result.prUrl
+    ? `[Open pull request](${result.prUrl})`
+    : `[Open a pull request](${result.compareUrl})`;
+  return `\n\n📦 Committed ${files} to \`${result.branch}\`\n→ ${link}`;
 }
