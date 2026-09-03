@@ -142,6 +142,22 @@ describe("workflow queue", () => {
     expect(stepRow(runId).status).toBe("running");
   });
 
+  it("leaves a step alone at boot when its task is still running", () => {
+    const runId = enqueue();
+    tickWorkflows();
+    const step = stepRow(runId);
+    expect(step.task_id).not.toBeNull();
+    // Steps never renew their lease, so by two minutes in every lease is
+    // expired while the task underneath is perfectly alive.
+    db.prepare(`UPDATE workflow_steps SET lease_expires_at=datetime('now','-1 minute') WHERE id=?`).run(step.id);
+    db.prepare(`UPDATE tasks SET status='running' WHERE id=?`).run(step.task_id!);
+
+    recoverWorkflowLeases();
+
+    // Resetting it to pending would run the work a second time on every restart.
+    expect(stepRow(runId)).toMatchObject({ status: "running", task_id: step.task_id });
+  });
+
   it("retries a running step whose durable task row disappeared", async () => {
     const runId = enqueue();
     tickWorkflows();

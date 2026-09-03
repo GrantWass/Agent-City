@@ -2,6 +2,7 @@ import { db } from "./db.js";
 import { getActiveConversationId } from "./conversations.js";
 import { envelopeFromText, executionOptionsSchema, renderTaskEnvelope, taskEnvelopeSchema, type TaskEnvelope } from "./contracts.js";
 import { emitEvent } from "./events.js";
+import { isWallClockTimeout } from "./agent-runtime/errors.js";
 import { WORKER_ID, claimLease, renewLease } from "./lease.js";
 import { getAgent } from "./roster.js";
 import { traceTask } from "./traces.js";
@@ -118,6 +119,9 @@ export function setTaskExecutor(value: Executor) {
 }
 
 export function isRetryableJobError(error: unknown): boolean {
+  // A run that exhausted its own time limit will exhaust it again; retrying a
+  // 45-minute CLI timeout three times burns two hours to reach the same place.
+  if (isWallClockTimeout(error)) return false;
   const message = String((error as Error)?.message ?? error);
   return /fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EAI_AGAIN|network|timed out|socket hang up|rate.?limit|quota|temporar|provider.*busy|overloaded/i.test(message);
 }
@@ -224,7 +228,10 @@ function executeTask(task: TaskRow) {
   const controller = new AbortController();
   activeAbort.set(task.id, controller);
   const heartbeat = setInterval(() => {
-    renewLease({ table: "tasks", id: task.id, leaseSeconds: LEASE_SECONDS, status: "running", heartbeat: true });
+    // Owning the lease is the guard; pinning a status would silently stop
+    // renewing the moment a task sits in any other state (an approval wait
+    // outlasts the lease four times over).
+    renewLease({ table: "tasks", id: task.id, leaseSeconds: LEASE_SECONDS, heartbeat: true });
   }, 30_000);
 
   const parsedOptions = parseOptions(task.execution_options);

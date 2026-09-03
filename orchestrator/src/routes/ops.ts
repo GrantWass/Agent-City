@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import type { McpServerSpec } from "../mcp.js";
 import { db } from "../db.js";
 import { buildDigest } from "../digest.js";
@@ -11,7 +12,20 @@ import { listProviderStates } from "../control.js";
 import { operationalHealth } from "../maintenance.js";
 
 const BOOTED_AT = new Date().toISOString();
-const GIT_SHA = (() => {
+/** What this dist was built from, stamped by scripts/write-build-info.mjs.
+ * Absent when running from source under tsx. */
+const BUILD = (() => {
+  try {
+    const info = JSON.parse(readFileSync(new URL("../build-info.json", import.meta.url), "utf8"));
+    return { sha: String(info.sha), builtAt: String(info.builtAt) };
+  } catch {
+    return null;
+  }
+})();
+/** Where the checkout stands now, which is not what is running unless someone
+ * rebuilt. Asking git at runtime for `gitSha` reported the working tree back to
+ * you and made a stale process look current. */
+const CHECKOUT_SHA = (() => {
   try {
     return execSync("git rev-parse --short HEAD", { cwd: import.meta.dirname, encoding: "utf8" }).trim();
   } catch {
@@ -27,7 +41,10 @@ export async function opsRoutes(app: FastifyInstance) {
     return {
       ok: !degraded,
       status: degraded ? "degraded" : "healthy",
-      gitSha: GIT_SHA,
+      gitSha: BUILD?.sha ?? CHECKOUT_SHA,
+      builtAt: BUILD?.builtAt ?? null,
+      checkoutSha: CHECKOUT_SHA,
+      stale: BUILD ? BUILD.sha !== CHECKOUT_SHA : false,
       bootedAt: BOOTED_AT,
       uptimeSeconds: Math.floor(process.uptime()),
       pid: process.pid,

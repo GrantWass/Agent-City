@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/write-build-info.mjs",
     "start": "node dist/index.js",
     "test": "vitest run",
     "eval": "vitest run test/agent-evals.test.ts",

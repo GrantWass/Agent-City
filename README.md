@@ -279,7 +279,9 @@ npm run dev        # API on :3001 and UI on :5173, Ctrl-C stops both
 ```
 
 Then open <http://localhost:5173>. To run one side on its own, use `npm run
-dev:api` or `npm run dev:ui`.
+dev:api` or `npm run dev:ui`. [RUNNING.md](RUNNING.md) covers the same ground in
+runbook form: the background service, deploying a change to it, and what to check
+when something looks wrong.
 
 Optional environment (`orchestrator/.env`):
 

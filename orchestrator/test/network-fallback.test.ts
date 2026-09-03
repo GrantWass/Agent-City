@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { canFallbackToLocal, isFallbackWorthy, isNetworkError, isRetryableTaskError } from "../src/agents.js";
+import { WallClockTimeoutError } from "../src/agent-runtime/errors.js";
+import { isRetryableJobError } from "../src/jobs.js";
 
 describe("isNetworkError", () => {
   it("recognizes connectivity failures", () => {
@@ -42,5 +44,27 @@ describe("isRetryableTaskError", () => {
     expect(isRetryableTaskError(new Error("rate limit exceeded"))).toBe(true);
     expect(isRetryableTaskError(new Error("validation command failed"))).toBe(false);
     expect(isRetryableTaskError(new Error("protected path changed"))).toBe(false);
+  });
+});
+
+describe("wall-clock timeouts", () => {
+  const timeout = new WallClockTimeoutError("OpenCode CLI task timed out after 45 minutes");
+
+  it("does not retry a run that exhausted its own time limit", () => {
+    // Retrying spends the same 45 minutes to arrive in the same place; three
+    // attempts is over two hours of an agent going nowhere.
+    expect(isRetryableJobError(timeout)).toBe(false);
+    expect(isRetryableTaskError(timeout)).toBe(false);
+  });
+
+  it("still retries a connectivity timeout, which is transient", () => {
+    expect(isRetryableJobError(new Error("connect ETIMEDOUT 1.2.3.4:443"))).toBe(true);
+    expect(isRetryableTaskError(new Error("connect ETIMEDOUT 1.2.3.4:443"))).toBe(true);
+  });
+
+  it("keeps reading as a network error, so local fallback still applies", () => {
+    expect(isNetworkError(timeout)).toBe(true);
+    expect(canFallbackToLocal("deepseek", timeout)).toBe(true);
+    expect(canFallbackToLocal("opencode", timeout)).toBe(false);
   });
 });

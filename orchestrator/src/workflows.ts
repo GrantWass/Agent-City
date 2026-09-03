@@ -247,12 +247,15 @@ function reconcileRunning() {
 }
 
 export function recoverWorkflowLeases() {
-  // A step whose task row never materialized has no one to reconcile it, so
-  // its lease is expired regardless of the clock.
+  // A step whose task row never materialized has no one to reconcile it. A step
+  // that has one does not need a lease at all: `reconcileRunning` follows the
+  // task, and the task queue recovers itself. Recovering on lease expiry
+  // instead re-ran live work on every restart, because steps never renew and
+  // so every lease is expired two minutes in.
   recoverLeases("workflow_steps", {
     fromStatuses: ["starting", "running"],
     toStatus: "pending",
-    where: "(task_id IS NULL OR lease_expires_at < datetime('now'))",
+    where: "task_id IS NULL OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=workflow_steps.task_id)",
   });
 }
 

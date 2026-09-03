@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { WallClockTimeoutError } from "../agent-runtime/errors.js";
 
 export interface CliOutput {
   stdout: string;
@@ -36,7 +37,7 @@ export function runCliProcess<T>(options: {
     options.signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(() => {
       child.kill("SIGTERM");
-      fail(new Error(`${options.label} timed out after 45 minutes`));
+      fail(new WallClockTimeoutError(`${options.label} timed out after ${Math.round((options.timeoutMs ?? 45 * 60 * 1000) / 60_000)} minutes`));
     }, options.timeoutMs ?? 45 * 60 * 1000);
     child.stdout.on("data", (chunk) => {
       const text = String(chunk);

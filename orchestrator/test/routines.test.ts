@@ -1,5 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { db } from "../src/db.js";
+import { reconcileOrphanedRoutineRuns } from "../src/routines.js";
+import { db } from "../src/db.js";
 import {
   createRoutine,
   isDue,
@@ -120,3 +122,59 @@ describe("routine validation", () => {
 function getRoutineRow(id: string): Routine {
   return db.prepare(`SELECT * FROM routines WHERE id = ?`).get(id) as Routine;
 }
+
+describe("orphaned routine runs", () => {
+  function seed(taskStatus: string, opts: { result?: string; error?: string; effect?: string } = {}) {
+    const task = db.prepare(
+      `INSERT INTO tasks (agent_id,conversation_id,text,status,result,error)
+       VALUES ('orchestrator',1,'nightly sweep',?,?,?)`
+    ).run(taskStatus, opts.result ?? null, opts.error ?? null);
+    const taskId = Number(task.lastInsertRowid);
+    if (opts.effect) {
+      db.prepare(`INSERT INTO task_effects (task_id,kind,payload,status) VALUES (?,'routine','{}',?)`)
+        .run(taskId, opts.effect);
+    }
+    const run = db.prepare(
+      `INSERT INTO routine_runs (agent_id,status,task_id) VALUES ('orchestrator','running',?)`
+    ).run(taskId);
+    return Number(run.lastInsertRowid);
+  }
+
+  function runRow(id: number) {
+    return db.prepare(`SELECT status,result,error,finished_at FROM routine_runs WHERE id=?`).get(id) as
+      { status: string; result: string | null; error: string | null; finished_at: string | null };
+  }
+
+  beforeEach(() => {
+    db.prepare(`DELETE FROM routine_runs`).run();
+    db.prepare(`DELETE FROM task_effects`).run();
+    db.prepare(`DELETE FROM tasks`).run();
+  });
+
+  it("closes a run whose task finished with no effect left to close it", () => {
+    const done = seed("done", { result: "swept 4 PRs" });
+    const failed = seed("error", { error: "provider down" });
+
+    expect(reconcileOrphanedRoutineRuns()).toBe(2);
+    expect(runRow(done)).toMatchObject({ status: "done", result: "swept 4 PRs", error: null });
+    expect(runRow(failed)).toMatchObject({ status: "error", error: "provider down", result: null });
+    expect(runRow(done).finished_at).not.toBeNull();
+  });
+
+  it("leaves the live path to the effect handler", () => {
+    // A pending effect is going to close this one, with notification and
+    // incident reporting the sweep deliberately skips.
+    const pending = seed("done", { result: "ok", effect: "pending" });
+    const running = seed("error", { error: "boom", effect: "running" });
+
+    expect(reconcileOrphanedRoutineRuns()).toBe(0);
+    expect(runRow(pending).status).toBe("running");
+    expect(runRow(running).status).toBe("running");
+  });
+
+  it("leaves a run whose task has not finished", () => {
+    const live = seed("running");
+    expect(reconcileOrphanedRoutineRuns()).toBe(0);
+    expect(runRow(live).status).toBe("running");
+  });
+});

@@ -1,3 +1,17 @@
+/**
+ * A run that hit its own wall-clock limit. Distinct from a connectivity
+ * timeout: the work did not fit in the time given, so a retry spends the same
+ * 45 minutes to reach the same place. It still reads as a network error for
+ * fallback purposes — a stuck provider is one reason a run runs long.
+ */
+export class WallClockTimeoutError extends Error {
+  readonly wallClockTimeout = true;
+}
+
+export function isWallClockTimeout(error: unknown): boolean {
+  return (error as { wallClockTimeout?: boolean } | null)?.wallClockTimeout === true;
+}
+
 export function isNetworkError(error: unknown): boolean {
   const message = String((error as Error)?.message ?? error);
   return /fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EAI_AGAIN|network|timed out|socket hang up/i.test(
@@ -17,6 +31,7 @@ export function canFallbackToLocal(backend: string, error: unknown): boolean {
 }
 
 export function isRetryableTaskError(error: unknown): boolean {
+  if (isWallClockTimeout(error)) return false;
   const message = String((error as Error)?.message ?? error);
   return isNetworkError(error) || /rate.?limit|quota|temporar|provider.*busy|overloaded/i.test(message);
 }

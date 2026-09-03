@@ -323,9 +323,43 @@ let taskId = 0;
   return taskId;
 }
 
+/**
+ * Close routine runs whose task finished but whose `routine` effect will never
+ * fire. Runs dispatched before task effects existed were closed by an
+ * in-memory callback, so a restart lost the only thing that would have ended
+ * them: three sat `running` for nine days after their tasks finished, holding
+ * `/health` degraded the whole time. The effect handler owns the live path —
+ * this only touches rows no pending effect is going to reach, and it records
+ * the outcome without re-notifying or re-raising an incident days late.
+ */
+export function reconcileOrphanedRoutineRuns(): number {
+  const orphans = db.prepare(
+    `SELECT r.id, t.status AS task_status, t.result, t.error
+     FROM routine_runs r JOIN tasks t ON t.id = r.task_id
+     WHERE r.status IN ('queued','running')
+       AND t.status IN ('done','error','cancelled','blocked','needs_input')
+       AND NOT EXISTS (
+         SELECT 1 FROM task_effects e
+         WHERE e.task_id = r.task_id AND e.kind = 'routine' AND e.status IN ('pending','running'))`
+  ).all() as { id: number; task_status: string; result: string | null; error: string | null }[];
+  for (const orphan of orphans) {
+    const ok = orphan.task_status === "done";
+    const outcome = (ok ? orphan.result : orphan.error) ?? `Task ${orphan.task_status}`;
+    db.prepare(
+      `UPDATE routine_runs SET status=?,result=?,error=?,finished_at=COALESCE(finished_at,datetime('now'))
+       WHERE id=?`
+    ).run(ok ? "done" : "error", ok ? outcome.slice(0, 4000) : null,
+      ok ? null : outcome.slice(0, 4000), orphan.id);
+  }
+  if (orphans.length) emitEvent({ type: "routines" });
+  return orphans.length;
+}
+
 /** Ticks every minute and runs whatever cron slot has come due since the last run. */
 export function startRoutines(log: (msg: string) => void) {
   const tick = () => {
+    const orphaned = reconcileOrphanedRoutineRuns();
+    if (orphaned) log(`closed ${orphaned} routine run(s) whose task had already finished`);
     const now = new Date();
     for (const routine of listRoutines()) {
       if (!routine.enabled) continue;
