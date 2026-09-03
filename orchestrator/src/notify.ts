@@ -1,16 +1,18 @@
+import { env } from "./env.js";
+
 // Phone push via ntfy.sh: publish to a topic; the ntfy app subscribed to that
 // topic receives it. No account needed — the topic string is the only secret.
-const NTFY_SERVER = process.env.NTFY_SERVER ?? "https://ntfy.sh";
-const NTFY_TOPIC = process.env.NTFY_TOPIC ?? "";
+const NTFY_SERVER = env.NTFY_SERVER;
+const NTFY_TOPIC = env.NTFY_TOPIC ?? "";
 
 export async function notify(
   title: string,
   message: string,
-  opts: { priority?: "high" | "default"; tags?: string; click?: string } = {}
+  opts: { priority?: "high" | "default"; tags?: string; click?: string; strict?: boolean } = {}
 ): Promise<void> {
   if (!NTFY_TOPIC) return;
   try {
-    await fetch(`${NTFY_SERVER}/${NTFY_TOPIC}`, {
+    const response = await fetch(`${NTFY_SERVER}/${NTFY_TOPIC}`, {
       method: "POST",
       headers: {
         Title: title,
@@ -21,8 +23,9 @@ export async function notify(
       },
       body: message.slice(0, 2000),
     });
+    if (!response.ok) throw new Error(`ntfy returned HTTP ${response.status}`);
   } catch (err) {
-    // Notifications are best-effort; never fail a task over one.
+    if (opts.strict) throw err;
     console.error("ntfy publish failed:", (err as Error).message);
   }
 }

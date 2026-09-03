@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { createAgent, fetchToolServers, restoreDefaultAgents, type Agent } from "./api";
+import { createAgent, fetchToolServers, type Agent } from "../api";
 
 interface Props {
   agents: Agent[];
@@ -205,17 +205,6 @@ export function AgentSidebar({
           <div className="sidebar-actions">
             <button className="ghost full" onClick={() => setAdding(true)}>
               + New agent
-            </button>
-            <button
-              className="ghost full small"
-              title="Recreate any of the shipped default agents you've deleted"
-              onClick={async () => {
-                const { restored } = await restoreDefaultAgents();
-                onRosterChange();
-                if (!restored.length) window.alert("All default agents are already present.");
-              }}
-            >
-              Restore defaults
             </button>
           </div>
         )}

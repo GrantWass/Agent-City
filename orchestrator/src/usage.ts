@@ -7,13 +7,9 @@ import { emitEvent } from "./events.js";
  * honest for unknown ones — a wrong guess is worse than a visible zero.
  */
 const PRICING: Record<string, { input: number; output: number }> = {
-  "deepseek-chat": { input: 0.27, output: 1.1 },
-  "deepseek-reasoner": { input: 0.55, output: 2.19 },
+  "deepseek-v4-flash": { input: 0.27, output: 1.1 },
+  "deepseek-v4-pro": { input: 0.55, output: 2.19 },
 };
-
-export function priceFor(model: string): { input: number; output: number } | undefined {
-  return PRICING[model];
-}
 
 export interface RecordUsageInput {
   agentId: string;

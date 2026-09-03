@@ -37,7 +37,7 @@ describe("recordUsage", () => {
     recordUsage({
       agentId: "a",
       backend: "deepseek",
-      model: "deepseek-chat",
+      model: "deepseek-v4-flash",
       inputTokens: 1_000_000,
       outputTokens: 1_000_000,
     });
@@ -79,7 +79,7 @@ describe("summarizeUsage", () => {
     recordUsage({
       agentId: "cheap",
       backend: "deepseek",
-      model: "deepseek-chat",
+      model: "deepseek-v4-flash",
       inputTokens: 1000,
       outputTokens: 10,
     });

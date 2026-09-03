@@ -52,6 +52,15 @@ export const executionResultSchema = z.object({
 
 export type ExecutionResult = z.infer<typeof executionResultSchema>;
 
+export const executionOptionsSchema = z.object({
+  discardWorktree: z.boolean().default(false),
+  pr: z.object({ title: z.string().optional(), details: z.string().optional() }).optional(),
+  model: z.string().optional(),
+  callChain: z.array(z.string()).default([]),
+});
+
+export type ParsedExecutionOptions = z.infer<typeof executionOptionsSchema>;
+
 export function envelopeFromText(objective: string, extra: Partial<TaskEnvelope> = {}): TaskEnvelope {
   return taskEnvelopeSchema.parse({ version: 1, objective, ...extra });
 }

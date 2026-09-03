@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   cancelTask,
   fetchTasks,
   fetchTaskTraces,
+  retryTask,
   type Agent,
   type AgentEvent,
   type DurableTask,
   type TaskTrace,
-} from "./api";
+} from "../../api";
+import { useResource } from "../../hooks/useResource";
 
 export function JobsPanel({
   agents,
@@ -16,16 +18,14 @@ export function JobsPanel({
   agents: Agent[];
   onEvent: (listener: (event: AgentEvent) => void) => () => void;
 }) {
-  const [tasks, setTasks] = useState<DurableTask[]>([]);
   const [filter, setFilter] = useState("");
   const [open, setOpen] = useState<number | null>(null);
   const [traces, setTraces] = useState<TaskTrace[]>([]);
-  const [error, setError] = useState("");
-  const refresh = useCallback(() => {
-    fetchTasks(filter || undefined).then(setTasks).catch((err) => setError((err as Error).message));
-  }, [filter]);
-
-  useEffect(refresh, [refresh]);
+  const resource = useResource<DurableTask[]>(
+    () => fetchTasks(filter || undefined), [filter]
+  );
+  const tasks = resource.data ?? [];
+  const { error, refresh } = resource;
   useEffect(() => onEvent((event) => {
     if (event.type === "tasks" || event.type === "trace") refresh();
     if (event.type === "trace" && event.taskId === open) {
@@ -62,6 +62,8 @@ export function JobsPanel({
       <p>{task.text.length > 180 ? `${task.text.slice(0, 180)}…` : task.text}</p>
       {["queued", "starting", "running", "waiting_for_approval"].includes(task.status) &&
         <button className="ghost danger small" onClick={() => cancelTask(task.id).then(refresh)}>Cancel</button>}
+      {["done", "error", "cancelled", "blocked", "needs_input"].includes(task.status) &&
+        <button className="ghost small" onClick={() => retryTask(task.id).then(refresh)}>Retry</button>}
       {open === task.id && <div className="job-detail">
         {(() => {
           try {

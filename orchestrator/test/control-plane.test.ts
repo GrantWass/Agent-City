@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { db } from "../src/db.js";
-import { projectCapacityAvailable, providerAvailable, quotaResetAt, recordProviderFailure } from "../src/control.js";
+import { projectCapacityAvailable, providerAvailable, quotaResetAt, recordProviderFailure, getProviderState, listProviderStates, markProviderAvailable } from "../src/control.js";
 import { createProject, syncProjectsFromAgents } from "../src/projects.js";
 import { enqueueInvestigationWorkflow, listWorkflowRuns } from "../src/workflows.js";
 
@@ -34,6 +34,22 @@ describe("provider health", () => {
     expect(quotaResetAt(error)).toBeInstanceOf(Date);
     expect(recordProviderFailure("claude-code", error)).toBeInstanceOf(Date);
     expect(providerAvailable("claude-code")).toBe(false);
+  });
+
+  it("lazily recovers an expired unavailability on read", () => {
+    recordProviderFailure("claude-code", new Error("You've hit your limit · resets in 1 hour"));
+    db.prepare(`UPDATE provider_state SET unavailable_until=datetime('now','-1 minute') WHERE provider='claude-code'`).run();
+    expect(getProviderState("claude-code")).toMatchObject({ status: "available", failure_reason: null });
+    expect(listProviderStates()).toMatchObject([{ provider: "claude-code", status: "available" }]);
+    expect((db.prepare(`SELECT status FROM incidents WHERE incident_key='provider:claude-code:quota'`).get() as { status: string }).status).toBe("resolved");
+  });
+
+  it("recovers a degraded provider once its last failure goes stale", () => {
+    markProviderAvailable("codex-cli");
+    recordProviderFailure("codex-cli", new Error("spawn codex ENOENT"));
+    expect(getProviderState("codex-cli").status).toBe("degraded");
+    db.prepare(`UPDATE provider_state SET checked_at=datetime('now','-16 minutes') WHERE provider='codex-cli'`).run();
+    expect(getProviderState("codex-cli")).toMatchObject({ status: "available", consecutive_failures: 0 });
   });
 });
 

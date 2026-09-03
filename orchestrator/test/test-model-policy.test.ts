@@ -11,7 +11,7 @@ describe("test model policy", () => {
   });
 
   it("refuses DeepSeek before making a request", async () => {
-    await expect(deepseekBackend.chat([], "test", "deepseek-chat")).rejects.toThrow(
+    await expect(deepseekBackend.chat([], "test", "deepseek-4-flash")).rejects.toThrow(
       "DeepSeek is disabled in tests"
     );
   });

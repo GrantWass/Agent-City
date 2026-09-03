@@ -114,7 +114,73 @@ function renderBreakdown(rows, { limit = 15, label = "service" } = {}) {
   return { total, lines: lines.join("\n") };
 }
 
-const server = new McpServer({ name: "aws-cost", version: "0.1.0" });
+/**
+ * Project attribution via the 'project' cost-allocation tag. Every resource in
+ * the account carries one (whales and skeptic deliberately share the value
+ * "whales+skeptic" — they run on the same box). Costs only flow into tagged
+ * groups after the tag is activated in the Billing console, and only for costs
+ * incurred after activation; before that lines land in "(untagged)".
+ *
+ * PROJECTS below documents who owns what, so `list_aws_projects` can answer
+ * ownership questions and the agent can spot untagged resources that need a tag.
+ */
+const PROJECTS = [
+  {
+    name: "goal-trigger",
+    resources:
+      "i-0e4262e7cecfbe1d3 t4g.nano running in us-east-1 with an 8GB gp3 root volume",
+    monthly: "~$3.50",
+  },
+  {
+    name: "KalshiQuant",
+    resources:
+      "i-03886b305fda0d635 t4g.nano running in us-east-2 with a 12GB volume and an " +
+      "attached Elastic IP (3.148.19.52); kalshiquant-digest S3 bucket",
+    monthly: "~$5",
+  },
+  {
+    name: "whales+skeptic",
+    resources:
+      "SHARED box i-092504c9348547b24 'whale-tracker' t4g.small in eu-west-2 (built " +
+      "as the skeptic collector — key skeptic-london, SG skeptic-collector-ssh — both " +
+      "projects run on it); skeptic-collector-storage bucket (eu-west-2, 15GB); " +
+      "skeptic-data-343218211140 bucket (us-east-1, 290GB)",
+    monthly: "~$14",
+  },
+  {
+    name: "website-cms",
+    resources:
+      "RDS website-cms-db (postgres db.t4g.micro, us-east-2) with GP2 storage and " +
+      "backup usage; website-cms-images bucket",
+    monthly: "~$14",
+  },
+  {
+    name: "nn",
+    resources:
+      "DynamoDB tables nn-sessions, nn-leaderboard, nn-submissions, nn-assignments; " +
+      "buckets nn-models-public (served via CloudFront E3FRN0ENYN26QW) and " +
+      "nn-sessions-data; ECR repos neural-network-backend and manual-nn-lambda",
+    monthly: "~$0.65 plus most S3 data-transfer egress",
+  },
+  {
+    name: "travel-map",
+    resources:
+      "HTTP API travel-map-server-API; secret rds-db-credentials/travel-map/grantwass/...",
+    monthly: "~$0.35",
+  },
+  {
+    name: "ultron",
+    resources: "secret ultron/dashboard/production; bucket ultron-recordings (empty)",
+    monthly: "~$0.20",
+  },
+  {
+    name: "weather",
+    resources: "bucket weather-data-grant (21MB)",
+    monthly: "~$0",
+  },
+];
+
+const server = new McpServer({ name: "aws-cost", version: "0.3.0" });
 
 server.tool(
   "get_aws_costs",
@@ -347,6 +413,110 @@ server.tool(
       return text(`AWS account ${identity.Account}\nIdentity: ${identity.Arn}\nRegion: ${region}`);
     } catch (err) {
       return text(`Could not reach AWS: ${err.message}`);
+    }
+  }
+);
+
+server.tool(
+  "list_aws_projects",
+  "Which project owns which AWS resource — instances, buckets, databases, " +
+    "secrets — with rough monthly cost per project. Read this first when asked " +
+    "'what is X costing me' or when attributing a charge to a project. Free.",
+  {},
+  async () => {
+    const lines = PROJECTS.map(
+      (p) => `${p.name} (~${p.monthly}/mo)\n    ${p.resources}`
+    );
+    return text(
+      "Known projects and their AWS resources:\n\n" + lines.join("\n")
+    );
+  }
+);
+
+server.tool(
+  "get_aws_cost_by_project",
+  "AWS spend attributed to each project via the 'project' cost-allocation tag " +
+    "(goal-trigger, KalshiQuant, whales+skeptic, website-cms, nn, travel-map, " +
+    "ultron, weather), with the top services inside each project. Costs incurred " +
+    "before the tag was activated, or on untagged resources, appear under " +
+    "'(untagged)'. Use this for 'how much is each project costing'. Each call " +
+    "costs $0.01 in Cost Explorer charges.",
+  {
+    days: z.number().optional().describe("How many days back to look (default 30, max 365)"),
+  },
+  async ({ days }) => {
+    const { start, end, days: span } = windowFor(days);
+    try {
+      const response = await aws([
+        "ce",
+        "get-cost-and-usage",
+        "--time-period",
+        `Start=${start},End=${end}`,
+        "--granularity",
+        "MONTHLY",
+        "--metrics",
+        "UnblendedCost",
+        // Cost Explorer allows at most two group-by dimensions per call; the
+        // allocation tag plus service is the pair that answers project questions.
+        "Type=TAG,Key=project Type=DIMENSION,Key=SERVICE",
+        "--region",
+        CE_REGION,
+      ]);
+
+      const projects = new Map();
+      let total = 0;
+      for (const period of response.ResultsByTime ?? []) {
+        for (const group of period.Groups ?? []) {
+          const [tagged = "", service = "(unknown)"] = group.Keys ?? [];
+          // Tag keys arrive as "project$nn"; an empty value means the line is
+          // untagged or predates cost-allocation-tag activation.
+          const raw = tagged.startsWith("project$") ? tagged.slice("project$".length) : "";
+          const project = raw || "(untagged)";
+          const amount = Number(
+            group.Metrics?.UnblendedCost?.Amount ??
+              group.Metrics?.BlendedCost?.Amount ??
+              0
+          );
+          if (amount < 0.005) continue;
+          total += amount;
+          if (!projects.has(project)) projects.set(project, new Map());
+          const services = projects.get(project);
+          services.set(service, (services.get(service) ?? 0) + amount);
+        }
+      }
+
+      if (total < 0.005) return text(`No AWS charges over $0.01 between ${start} and ${end}.`);
+
+      const blocks = [...projects.entries()]
+        .map(([name, services]) => ({ name, total: [...services.values()].reduce((s, n) => s + n, 0), services }))
+        .sort((a, b) => b.total - a.total);
+
+      const lines = blocks.map(({ name, total: pt, services }) => {
+        const head =
+          `  ${money(pt).padStart(9)}  ${String(Math.round((pt / total) * 100)).padStart(3)}%  ${name}`;
+        const top = [...services.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+        const detail = top
+          .map(([svc, amt]) => `    ${money(amt).padStart(9)}      ${svc}`)
+          .join("\n");
+        const rest = [...services.values()].sort((a, b) => b - a).slice(3);
+        const more = rest.length
+          ? `\n    ${money(rest.reduce((s, n) => s + n, 0)).padStart(9)}      ${rest.length} more services`
+          : "";
+        return `${head}\n${detail}${more}`;
+      });
+
+      const untagged = projects.get("(untagged)");
+      const note = untagged
+        ? `\n\n'(untagged)' is spend before the cost-allocation tag was activated ` +
+          `(or on untagged resources); it shrinks going forward. Use list_aws_projects ` +
+          `for ownership details.`
+        : "";
+      return text(
+        `AWS spend by project, ${start} to ${end} (${span} days): ${money(total)}\n\n` +
+          `${lines.join("\n")}${note}`
+      );
+    } catch (err) {
+      return text(`Could not read AWS costs: ${err.message}`);
     }
   }
 );

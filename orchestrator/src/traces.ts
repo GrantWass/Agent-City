@@ -1,14 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { db } from "./db.js";
 import { emitEvent } from "./events.js";
+import { parseJsonColumn } from "./util.js";
 
 export type TraceEventType =
   | "queued"
   | "claimed"
   | "started"
   | "model_call"
+  | "progress"
   | "tool_call"
   | "tool_result"
+  | "reasoning"
   | "delegation"
   | "approval"
   | "fallback"
@@ -16,7 +19,9 @@ export type TraceEventType =
   | "validation_warning"
   | "completed"
   | "failed"
-  | "cancelled";
+  | "cancelled"
+  | "blocked"
+  | "needs_input";
 
 export function traceTask(
   taskId: number | undefined,
@@ -43,7 +48,7 @@ export function listTaskTraces(taskId: number) {
      FROM execution_traces WHERE task_id=? ORDER BY id`
   ).all(taskId).map((row) => {
     const item = row as Record<string, unknown>;
-    try { item.payload = JSON.parse(String(item.payload)); } catch { item.payload = {}; }
+    item.payload = parseJsonColumn(String(item.payload), {});
     return item;
   });
 }

@@ -30,6 +30,18 @@ const KNOWN: Record<string, { label: string; description: string }> = {
     label: "AWS costs",
     description: "Read-only cloud spend by service, via your configured aws CLI profile",
   },
+  "traffic-analytics.js": {
+    label: "Traffic analytics",
+    description: "Read-only Vercel Web Analytics and Google Search Console traffic",
+  },
+  "discord.js": {
+    label: "Discord",
+    description: "Read Discord servers, channels and recent messages (needs DISCORD_BOT_TOKEN)",
+  },
+  "reddit.js": {
+    label: "Reddit",
+    description: "Read subreddits, search posts, read comment threads (OAuth script app recommended)",
+  },
 };
 
 function scripts(dir: string): string[] {

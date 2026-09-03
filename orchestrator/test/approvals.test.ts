@@ -60,20 +60,26 @@ describe("approval flow", () => {
 
 describe("needsApproval", () => {
   it("pauses on destructive tools by default", () => {
-    const agent = { autoApprove: [] };
+    const agent = { autoApprove: [], capabilities: [] };
     expect(needsApproval(agent, "write_file")).toBe(true);
     expect(needsApproval(agent, "delete_thing")).toBe(true);
   });
 
   it("never pauses on read-only tools", () => {
-    expect(needsApproval({ autoApprove: [] }, "read_file")).toBe(false);
-    expect(needsApproval({ autoApprove: [] }, "list_courses")).toBe(false);
+    expect(needsApproval({ autoApprove: [], capabilities: [] }, "read_file")).toBe(false);
+    expect(needsApproval({ autoApprove: [], capabilities: [] }, "list_courses")).toBe(false);
   });
 
   it("skips the prompt for tools the agent is trusted with", () => {
-    const agent = { autoApprove: ["write_file"] };
+    const agent = { autoApprove: ["write_file"], capabilities: [] };
     expect(needsApproval(agent, "write_file")).toBe(false);
     // Trust is per-tool, not blanket.
     expect(needsApproval(agent, "delete_file")).toBe(true);
+  });
+
+  it("skips approval for unattended agents", () => {
+    const agent = { autoApprove: [], capabilities: ["unattended"] };
+    expect(needsApproval(agent, "write_file")).toBe(false);
+    expect(needsApproval(agent, "delete_thing")).toBe(false);
   });
 });

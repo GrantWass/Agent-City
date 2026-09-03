@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { fetchDigest, type Agent, type AgentEvent, type Digest } from "./api";
+import { fetchDigest, type Agent, type Digest } from "../../api";
+import { useEventRefresh, type EventSubscriber } from "../../hooks/useEventRefresh";
 
 interface Props {
   agents: Agent[];
-  onEvent: (listener: (event: AgentEvent) => void) => () => void;
+  onEvent: EventSubscriber;
 }
 
 const RANGES = [
@@ -47,13 +48,7 @@ export function DigestPanel({ agents, onEvent }: Props) {
 
   useEffect(refresh, [refresh]);
 
-  // Everything summarized here emits an event when it changes; follow those
-  // rather than polling, so the digest is current whenever it's on screen.
-  useEffect(() => {
-    return onEvent((event) => {
-      if (event.type === "routines" || event.type === "todos" || event.type === "usage") refresh();
-    });
-  }, [onEvent, refresh]);
+  useEventRefresh(onEvent, refresh, "routines", "todos", "usage");
 
   if (error) return <p className="error">{error}</p>;
   if (!digest) return <p className="muted small">Loading…</p>;
@@ -146,6 +141,26 @@ export function DigestPanel({ agents, onEvent }: Props) {
                   : b.status === "denied"
                     ? "you denied it"
                     : "still waiting"}
+              </span>
+            </div>
+          ))}
+        </section>
+      )}
+
+      {digest.prs.length > 0 && (
+        <section>
+          <h3 className="section-title">Open pull requests</h3>
+          {digest.prs.map((pr) => (
+            <div key={`${pr.repo}-${pr.number}`} className="digest-line">
+              <span className="digest-mark">{pr.is_draft ? "◌" : "#"}</span>
+              <span>
+                <a href={pr.url} target="_blank" rel="noreferrer">
+                  {pr.repo}#{pr.number}
+                </a>{" "}
+                {pr.title}
+                {pr.review_decision && pr.review_decision !== "REVIEW_REQUIRED" && (
+                  <span className="muted small"> · {pr.review_decision.toLowerCase().replace(/_/g, " ")}</span>
+                )}
               </span>
             </div>
           ))}

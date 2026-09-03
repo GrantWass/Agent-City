@@ -3,10 +3,26 @@ export const ORCHESTRATOR_HTTP =
 export const ORCHESTRATOR_WS =
   import.meta.env.VITE_ORCHESTRATOR_WS ?? "ws://localhost:3001/ws";
 
+function apiToken(): string {
+  return import.meta.env.VITE_ORCHESTRATOR_TOKEN ?? localStorage.getItem("agent-city-api-token") ?? "";
+}
+
+export function authenticatedWebSocketUrl(): string {
+  const token = apiToken();
+  if (!token) return ORCHESTRATOR_WS;
+  const url = new URL(ORCHESTRATOR_WS);
+  url.searchParams.set("token", token);
+  return url.toString();
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${ORCHESTRATOR_HTTP}${path}`, {
     ...init,
-    headers: init?.body ? { "Content-Type": "application/json", ...init?.headers } : init?.headers,
+    headers: {
+      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...(apiToken() ? { Authorization: `Bearer ${apiToken()}` } : {}),
+      ...init?.headers,
+    },
   });
   if (!res.ok) {
     // The API reports failures as {error}; surface that instead of a bare status.
@@ -44,6 +60,8 @@ export interface Agent {
   enabled: boolean;
   sortOrder: number;
   status: AgentStatus;
+  /** Set on create/update when the prompt names tools the agent doesn't have. */
+  promptWarnings?: string[];
 }
 
 export type AgentInput = Partial<Omit<Agent, "status" | "sortOrder">> & { id?: string };
@@ -66,9 +84,6 @@ export const fetchDefaultAgentIds = () => request<string[]>("/agents/defaults");
 
 export const resetAgentPrompt = (id: string) =>
   request<Agent>(`/agents/${id}/reset-prompt`, { method: "POST" });
-
-export const restoreDefaultAgents = () =>
-  request<{ restored: string[] }>("/agents/restore-defaults", { method: "POST" });
 
 export const addAutoApprove = (id: string, tool: string, approvalId?: number) =>
   request<Agent>(`/agents/${id}/auto-approve`, {
@@ -144,6 +159,14 @@ export interface Digest {
     reason: string;
     status: string;
     created_at: string;
+  }[];
+  prs: {
+    repo: string;
+    number: number;
+    title: string;
+    url: string;
+    is_draft: number;
+    review_decision: string;
   }[];
   cost: { costUsd: number; tokens: number; calls: number };
   quiet: boolean;
@@ -292,7 +315,7 @@ export interface DurableTask {
   agent_id: string;
   conversation_id: number;
   text: string;
-  status: "queued" | "starting" | "running" | "waiting_for_approval" | "done" | "error" | "cancelled";
+  status: "queued" | "starting" | "running" | "waiting_for_approval" | "done" | "error" | "cancelled" | "blocked" | "needs_input";
   result: string | null;
   error: string | null;
   attempt: number;
@@ -320,6 +343,9 @@ export const fetchTaskTraces = (taskId: number) =>
 
 export const cancelTask = (taskId: number) =>
   request<{ ok: true }>(`/tasks/${taskId}/cancel`, { method: "POST" });
+
+export const retryTask = (taskId: number) =>
+  request<{ ok: true }>(`/tasks/${taskId}/retry`, { method: "POST" });
 
 export const fetchTask = (taskId: number) => request<DurableTask>(`/tasks/${taskId}`);
 
@@ -426,6 +452,7 @@ export interface Routine {
   workflow: "standard" | "investigate";
   implementer_agent_id: string | null;
   auto_dispatch: number;
+  notify: number;
   project_id: string | null;
 }
 
@@ -440,6 +467,7 @@ export interface RoutineInput {
   workflow?: "standard" | "investigate";
   implementerAgentId?: string | null;
   autoDispatch?: boolean;
+  notify?: boolean;
   projectId?: string | null;
 }
 

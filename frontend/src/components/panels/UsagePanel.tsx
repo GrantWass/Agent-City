@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
-import { fetchUsage, type Agent, type AgentEvent, type UsageSummary } from "./api";
+import { useState } from "react";
+import { fetchUsage, type Agent, type UsageSummary } from "../../api";
+import { useEventRefresh, type EventSubscriber } from "../../hooks/useEventRefresh";
+import { useResource } from "../../hooks/useResource";
 
 interface Props {
   agents: Agent[];
-  onEvent: (listener: (event: AgentEvent) => void) => () => void;
+  onEvent: EventSubscriber;
 }
 
 const RANGES = [
@@ -27,23 +29,9 @@ function formatCost(n: number): string {
 
 export function UsagePanel({ agents, onEvent }: Props) {
   const [days, setDays] = useState(30);
-  const [usage, setUsage] = useState<UsageSummary | null>(null);
-  const [error, setError] = useState("");
+  const { data: usage, error, refresh } = useResource<UsageSummary>(() => fetchUsage(days), [days]);
 
-  const refresh = useCallback(() => {
-    fetchUsage(days)
-      .then(setUsage)
-      .catch((err) => setError((err as Error).message));
-  }, [days]);
-
-  useEffect(refresh, [refresh]);
-
-  // Usage accrues while agents work; follow the server rather than polling.
-  useEffect(() => {
-    return onEvent((event) => {
-      if (event.type === "usage") refresh();
-    });
-  }, [onEvent, refresh]);
+  useEventRefresh(onEvent, refresh, "usage");
 
   if (error) return <p className="error">{error}</p>;
   if (!usage) return <p className="muted small">Loading…</p>;

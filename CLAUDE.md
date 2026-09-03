@@ -27,23 +27,35 @@ Codex/Claude execution is blocked too unless a dedicated integration test sets
 - `orchestrator/src/roster.ts` — the agent roster: DB-backed CRUD, capability
   flags, MCP server specs, and the first-run seed. This is the source of truth
   for who the agents are.
-- `orchestrator/src/agents.ts` — model execution: the chat/CLI paths, context and
-  tool loop, and `ask_agent` (runs in the target's side-channel
-  conversation), offline fallback to local Ollama (`isFallbackWorthy`), and the
-  structured action flow for validated todos and tool registrations.
+- `orchestrator/src/agents.ts` — model execution: the chat tool loop, `ask_agent`
+  (runs in the target's side-channel conversation), offline fallback to local
+  Ollama (`isFallbackWorthy`), and the structured action flow for validated todos
+  and tool registrations. Builtin tools live in one registry (`BUILTIN_ENTRIES`)
+  where each entry owns its spec contribution, capability gate, and execution.
+- `orchestrator/src/agent-runtime/cli-task.ts` — the coding-CLI path (worktree
+  isolation, session resume, PR finishing) for claude-code/codex-cli/opencode.
+  Shared helpers it and the chat loop use live in `agent-runtime/` (`context.ts`,
+  `errors.ts`, `results.ts`, `progress.ts`).
 - `orchestrator/src/jobs.ts` — the durable task runtime: SQLite queue claims,
   leases, heartbeats, bounded transient retries, cancellation, recovery, and
-  task submission. All task sources enter through this module.
-- `orchestrator/src/context.ts` — rolling summaries, graded conversation history,
-  oversized tool-result disclosure, and pressure-based stale-result pruning.
+  task submission. All task sources enter through this module. The lease
+  primitives it shares with `workflows.ts` (claim CAS, heartbeat renewal, boot
+  recovery, one `WORKER_ID`) live in `lease.ts`.
+- `orchestrator/src/env.ts` — zod-validated environment config parsed once at
+  startup; modules import `env`, never read `process.env` directly (runtime
+  policy flags like `NODE_ENV` excepted). dotenv is loaded here because ES
+  imports hoist, and skipped under `NODE_ENV=test` so the harness's key removal
+  sticks.
 - `orchestrator/src/contracts.ts` — versioned task envelopes and structured
   execution results, validated with Zod at submission and handoff boundaries.
 - `orchestrator/src/traces.ts` — durable per-task execution events; WebSocket
   events are live projections while SQLite remains the source of truth.
 - `orchestrator/src/live-evals.ts` — opt-in Ollama behavioral evaluation with a
   local judge plus deterministic checks for exact safety and schema contracts.
-- `orchestrator/src/routes/tasks.ts` — validated task/job HTTP endpoints. New
-  endpoint groups should follow this Fastify-plugin pattern instead of growing
+- `orchestrator/src/routes/tasks.ts` — validated task/job HTTP endpoints. Every
+  endpoint group now lives in `routes/` as a Fastify plugin (`roster`,
+  `conversations`, `approvals`, `todos`, `control-plane`, `knowledge`,
+  `routines`, `ops`); new groups follow this pattern instead of growing
   `index.ts`.
 - `orchestrator/src/todos.ts` — the shared backlog and its built-in tools, split
   by ownership: the `todos` capability grants `list_todos`/`add_todo` so any
@@ -90,7 +102,8 @@ Codex/Claude execution is blocked too unless a dedicated integration test sets
 - `orchestrator/integrations/` — `canvas.js`, `grep.js` (`search_text` over a
   workspace, attached automatically by `chatServers` and scoped by argv, since
   the filesystem server's `search_files` matches names not contents), `web.js`
-  (keyless `fetch_url` / `search_web`, ~300 tokens a call), and
+  (keyless `fetch_url` / `search_web`, ~300 tokens a call),
+  `traffic-analytics.js`, and
   `aws-cost.js` (read-only spend via the local `aws` CLI — `execFile` with a
   fixed argv, never a shell, and rendered summaries rather than Cost Explorer's
   JSON so a 16k local model can consume them; each query bills $0.01).

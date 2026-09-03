@@ -19,6 +19,12 @@ export type ApprovalOutcome = "approved" | "denied" | "timed_out";
 const pending = new Map<number, { resolve: (outcome: ApprovalOutcome) => void }>();
 const APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
 
+export function recoverPendingApprovals() {
+  db.prepare(
+    `UPDATE approvals SET status='timed_out',decided_at=datetime('now') WHERE status='pending'`
+  ).run();
+}
+
 export function requestApproval(
   agentId: string,
   toolName: string,

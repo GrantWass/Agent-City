@@ -7,7 +7,7 @@ function seedAgent(id: string) {
 }
 
 beforeEach(() => {
-  for (const table of ["tasks", "todos", "approvals", "usage_events", "routines"]) {
+  for (const table of ["tasks", "todos", "approvals", "usage_events", "routines", "discovered_prs"]) {
     db.prepare(`DELETE FROM ${table}`).run();
   }
 });
@@ -89,7 +89,7 @@ describe("buildDigest", () => {
     seedAgent("coder");
     db.prepare(
       `INSERT INTO usage_events (agent_id, backend, model, input_tokens, output_tokens, cost_usd)
-       VALUES ('coder', 'deepseek', 'deepseek-chat', 1000, 500, 0.02)`
+       VALUES ('coder', 'deepseek', 'deepseek-4-flash', 1000, 500, 0.02)`
     ).run();
 
     const digest = buildDigest(24);

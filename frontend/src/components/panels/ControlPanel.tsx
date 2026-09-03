@@ -7,15 +7,15 @@ import {
   fetchWorkflowRuns,
   syncGithub,
   updateProjectRecord,
-  type AgentEvent,
   type Incident,
   type Project,
   type ProviderHealth,
   type WorkflowMetrics,
   type WorkflowRun,
-} from "./api";
+} from "../../api";
+import { useEventRefresh, type EventSubscriber } from "../../hooks/useEventRefresh";
 
-export function ControlPanel({ onEvent }: { onEvent: (listener: (event: AgentEvent) => void) => () => void }) {
+export function ControlPanel({ onEvent }: { onEvent: EventSubscriber }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
   const [providers, setProviders] = useState<ProviderHealth[]>([]);
@@ -28,7 +28,7 @@ export function ControlPanel({ onEvent }: { onEvent: (listener: (event: AgentEve
       .catch(console.error);
   }, []);
   useEffect(refresh, [refresh]);
-  useEffect(() => onEvent((event) => event.type === "control" && refresh()), [onEvent, refresh]);
+  useEventRefresh(onEvent, refresh, "control");
 
   return <div className="control-panel">
     <section><div className="row between"><h3>Provider health</h3><button className="ghost small" onClick={() => syncGithub().then(refresh)}>Sync GitHub</button></div>

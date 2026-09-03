@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   createRoutine,
   deleteRoutine,
@@ -11,7 +11,9 @@ import {
   type AgentEvent,
   type CronPreset,
   type Routine,
-} from "./api";
+} from "../../api";
+import { useEventRefresh } from "../../hooks/useEventRefresh";
+import { useResource } from "../../hooks/useResource";
 
 interface Props {
   agents: Agent[];
@@ -30,22 +32,14 @@ function relativeTime(iso: string | null): string {
 }
 
 export function RoutinePanel({ agents, onEvent }: Props) {
-  const [routines, setRoutines] = useState<Routine[]>([]);
+  const resource = useResource(fetchRoutines);
+  const routines = resource.data ?? [];
+  const { refresh } = resource;
   const [editing, setEditing] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
 
-  const refresh = useCallback(() => {
-    fetchRoutines().then(setRoutines).catch(console.error);
-  }, []);
-
-  useEffect(refresh, [refresh]);
-
-  useEffect(() => {
-    return onEvent((event) => {
-      if (event.type === "routines") refresh();
-    });
-  }, [onEvent, refresh]);
+  useEventRefresh(onEvent, refresh, "routines");
 
   async function save(id: string, patch: Parameters<typeof updateRoutine>[1]) {
     setError("");
@@ -178,6 +172,7 @@ interface FormProps {
     workflow: "standard" | "investigate";
     implementerAgentId: string | null;
     autoDispatch: boolean;
+    notify: boolean;
   }) => void;
 }
 
@@ -192,6 +187,7 @@ function RoutineForm({ agents, initial, requireId, onCancel, onSubmit }: FormPro
   );
   const [implementerId, setImplementerId] = useState(initial?.implementer_agent_id ?? "");
   const [autoDispatch, setAutoDispatch] = useState(!!initial?.auto_dispatch);
+  const [notify, setNotify] = useState(!!initial?.notify);
   const [presets, setPresets] = useState<CronPreset[]>([]);
   const [cronInfo, setCronInfo] = useState<{ valid: boolean; description: string } | null>(null);
 
@@ -242,6 +238,7 @@ function RoutineForm({ agents, initial, requireId, onCancel, onSubmit }: FormPro
           workflow,
           implementerAgentId: implementerId || null,
           autoDispatch,
+          notify,
         });
       }}
     >
@@ -345,6 +342,15 @@ function RoutineForm({ agents, initial, requireId, onCancel, onSubmit }: FormPro
           <small>Otherwise it reuses the agent's side-channel thread</small>
         </span>
       </label>
+      {workflow === "standard" && (
+        <label className="check">
+          <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} />
+          <span>
+            Send me the result
+            <small>Pushes a finished run to Telegram, or your phone via ntfy</small>
+          </span>
+        </label>
+      )}
       <div className="row">
         <button type="submit" disabled={!valid}>
           Save

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { cancelTask, getTask, listTasks, submitTask } from "../agents.js";
+import { cancelTask, getTask, listTasks, retryTask, submitTask } from "../agents.js";
 import { taskListQuerySchema, taskSubmissionSchema } from "../contracts.js";
 import { listTaskTraces } from "../traces.js";
 
@@ -40,6 +40,13 @@ export async function taskRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string } }>("/tasks/:id/cancel", async (req, reply) => {
     if (!cancelTask(Number(req.params.id))) {
       return reply.code(409).send({ error: "Task is not cancellable" });
+    }
+    return { ok: true };
+  });
+
+  app.post<{ Params: { id: string }; Body: { task?: string } }>("/tasks/:id/retry", async (req, reply) => {
+    if (!retryTask(Number(req.params.id), req.body?.task)) {
+      return reply.code(409).send({ error: "Task is not retryable" });
     }
     return { ok: true };
   });

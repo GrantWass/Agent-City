@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ORCHESTRATOR_WS, fetchAgents, type Agent, type AgentEvent } from "./api";
+import { authenticatedWebSocketUrl, fetchAgents, type Agent, type AgentEvent } from "../api";
 
 export function useAgents() {
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -20,7 +20,7 @@ export function useAgents() {
 
     function connect() {
       if (closed) return;
-      ws = new WebSocket(ORCHESTRATOR_WS);
+      ws = new WebSocket(authenticatedWebSocketUrl());
 
       ws.onopen = () => {
         retryDelay = 1000;

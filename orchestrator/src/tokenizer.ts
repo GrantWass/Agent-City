@@ -14,13 +14,13 @@ const MODEL_CONFIGS: Record<string, ModelContextConfig> = {
     contextWindow: 16384, // OLLAMA_NUM_CTX setting
     estimatedTokensPerWord: 1.3,
   },
-  "deepseek-chat": {
-    name: "DeepSeek Chat",
+  "deepseek-v4-flash": {
+    name: "DeepSeek V4 Flash",
     contextWindow: 64000,
     estimatedTokensPerWord: 1.3,
   },
-  "deepseek-reasoner": {
-    name: "DeepSeek Reasoner",
+  "deepseek-v4-pro": {
+    name: "DeepSeek V4 Pro",
     contextWindow: 64000,
     estimatedTokensPerWord: 1.3,
   },
@@ -31,6 +31,11 @@ const MODEL_CONFIGS: Record<string, ModelContextConfig> = {
   },
   codex: {
     name: "Codex CLI",
+    contextWindow: 200000,
+    estimatedTokensPerWord: 1.0,
+  },
+  "opencode/big-pickle": {
+    name: "Big Pickle (OpenCode)",
     contextWindow: 200000,
     estimatedTokensPerWord: 1.0,
   },

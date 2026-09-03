@@ -1,6 +1,7 @@
-import { spawn } from "node:child_process";
+import { runCliProcess } from "./cli-process.js";
+import { safeProgressText, type AgentProgressEvent } from "../agent-runtime/progress.js";
 
-const CLAUDE_TIMEOUT_MS = 10 * 60 * 1000;
+const CLAUDE_TIMEOUT_MS = 45 * 60 * 1000;
 
 export interface ClaudeCodeResult {
   result: string;
@@ -17,6 +18,7 @@ export interface ClaudeCodeResult {
  */
 export interface ClaudeCodeOptions {
   sessionId?: string;
+  model?: string;
   /** MCP servers to expose to the CLI, keyed by server name. */
   mcpServers?: Record<string, { command: string; args: string[] }>;
   /**
@@ -26,6 +28,94 @@ export interface ClaudeCodeOptions {
    */
   skipPermissions?: boolean;
   signal?: AbortSignal;
+  onProgress?: (event: AgentProgressEvent) => void;
+}
+
+interface ClaudeStreamEvent {
+  type?: string;
+  subtype?: string;
+  session_id?: string;
+  result?: string;
+  is_error?: boolean;
+  total_cost_usd?: number;
+  usage?: Record<string, number>;
+  message?: {
+    content?: Array<{
+      type?: string;
+      id?: string;
+      name?: string;
+      tool_use_id?: string;
+      is_error?: boolean;
+      input?: Record<string, unknown>;
+    }>;
+  };
+}
+
+export function claudeProgressEvents(
+  event: ClaudeStreamEvent,
+  tools = new Map<string, { itemType: AgentProgressEvent["itemType"]; tool?: string; command?: string }>()
+): AgentProgressEvent[] {
+  const progress: AgentProgressEvent[] = [];
+  if (event.type === "assistant") {
+    for (const block of event.message?.content ?? []) {
+      if (block.type !== "tool_use" || !block.id || !block.name) continue;
+      const name = safeProgressText(block.name);
+      const itemType = block.name === "Bash"
+        ? "command"
+        : ["Write", "Edit", "MultiEdit", "NotebookEdit"].includes(block.name)
+          ? "file_change"
+          : ["WebFetch", "WebSearch"].includes(block.name)
+            ? "web_search"
+            : "mcp_tool";
+      const command = itemType === "command" ? safeProgressText(block.input?.command) : undefined;
+      tools.set(block.id, { itemType, tool: name, command });
+      progress.push({ phase: "started", itemType, itemId: block.id, tool: name, command });
+    }
+  }
+  if (event.type === "user") {
+    for (const block of event.message?.content ?? []) {
+      if (block.type !== "tool_result" || !block.tool_use_id) continue;
+      const prior = tools.get(block.tool_use_id);
+      progress.push({
+        phase: block.is_error ? "failed" : "completed",
+        itemType: prior?.itemType ?? "mcp_tool",
+        itemId: block.tool_use_id,
+        tool: prior?.tool,
+        command: prior?.command,
+        status: block.is_error ? "error" : "completed",
+      });
+      tools.delete(block.tool_use_id);
+    }
+  }
+  if (event.type === "result" && (event.is_error || event.subtype === "error")) {
+    progress.push({ phase: "failed", itemType: "turn", status: safeProgressText(event.subtype) });
+  }
+  return progress;
+}
+
+export function parseClaudeStream(stdout: string): ClaudeCodeResult {
+  let final: ClaudeStreamEvent | undefined;
+  let sessionId = "";
+  for (const line of stdout.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const event = JSON.parse(line) as ClaudeStreamEvent;
+      if (event.session_id) sessionId = event.session_id;
+      if (event.type === "result") final = event;
+    } catch { /* final error below is more useful */ }
+  }
+  if (!final) throw new Error(`Could not parse claude stream: ${stdout.slice(0, 500)}`);
+  const u = final.usage;
+  return {
+    result: final.result ?? "",
+    sessionId: final.session_id ?? sessionId,
+    usage: {
+      inputTokens: (u?.input_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0) +
+        (u?.cache_creation_input_tokens ?? 0),
+      outputTokens: u?.output_tokens ?? 0,
+      costUsd: final.total_cost_usd ?? 0,
+    },
+  };
 }
 
 export function runClaudeCode(
@@ -42,7 +132,8 @@ export function runClaudeCode(
   const allowed = ["Bash", "WebFetch", "WebSearch"];
 
   const { sessionId, mcpServers, skipPermissions } = options;
-  const args = ["-p", prompt, "--output-format", "json"];
+  const args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
+  if (options.model && options.model !== "claude-code") args.push("--model", options.model);
   // Pass one or the other: --dangerously-skip-permissions is the same grant as
   // --permission-mode bypassPermissions, and sending both says nothing extra.
   if (skipPermissions) args.push("--dangerously-skip-permissions");
@@ -57,68 +148,23 @@ export function runClaudeCode(
   args.push("--allowedTools", ...allowed);
   if (sessionId) args.push("--resume", sessionId);
 
-  return new Promise((resolve, reject) => {
-    // stdin must be closed explicitly: claude waits ~3s for piped stdin and can
-    // fail in headless runs if the pipe is left open.
-    const child = spawn("claude", args, { cwd, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
-    const abort = () => child.kill("SIGTERM");
-    options.signal?.addEventListener("abort", abort, { once: true });
-    let stdout = "";
-    let stderr = "";
-
-    const timer = setTimeout(() => {
-      child.kill("SIGTERM");
-      reject(new Error("Claude Code task timed out after 10 minutes"));
-    }, CLAUDE_TIMEOUT_MS);
-
-    child.stdout.on("data", (chunk) => (stdout += chunk));
-    child.stderr.on("data", (chunk) => (stderr += chunk));
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      options.signal?.removeEventListener("abort", abort);
-      if (options.signal?.aborted) {
-        reject(new Error("Task cancelled"));
-        return;
-      }
-      if (code !== 0) {
-        // Include both streams: stderr often holds only harmless warnings
-        // (e.g. the stdin-wait notice) while the real error is in stdout.
-        const detail = [stderr.trim(), stdout.trim()].filter(Boolean).join("\n") || "(no output)";
-        return reject(new Error(`claude exited with code ${code}: ${detail}`));
-      }
+  const toolState = new Map<string, { itemType: AgentProgressEvent["itemType"]; tool?: string; command?: string }>();
+  return runCliProcess({
+    command: "claude", args, cwd, signal: options.signal, label: "Claude Code task",
+    timeoutMs: CLAUDE_TIMEOUT_MS,
+    onLine: (line) => {
       try {
-        const data = JSON.parse(stdout) as {
-          result?: string;
-          session_id?: string;
-          total_cost_usd?: number;
-          usage?: {
-            input_tokens?: number;
-            output_tokens?: number;
-            cache_read_input_tokens?: number;
-            cache_creation_input_tokens?: number;
-          };
-        };
-        const u = data.usage;
-        resolve({
-          result: data.result ?? "",
-          sessionId: data.session_id ?? "",
-          usage: {
-            // Cached reads still occupy the context window, so count them as input.
-            inputTokens:
-              (u?.input_tokens ?? 0) +
-              (u?.cache_read_input_tokens ?? 0) +
-              (u?.cache_creation_input_tokens ?? 0),
-            outputTokens: u?.output_tokens ?? 0,
-            costUsd: data.total_cost_usd ?? 0,
-          },
-        });
-      } catch {
-        reject(new Error(`Could not parse claude output: ${stdout.slice(0, 500)}`));
+        for (const progress of claudeProgressEvents(JSON.parse(line), toolState)) {
+          options.onProgress?.(progress);
+        }
+      } catch { /* final parser retains diagnostics */ }
+    },
+    finish: ({ stdout, stderr, code }) => {
+      if (code !== 0) {
+        const detail = [stderr.trim(), stdout.trim()].filter(Boolean).join("\n") || "(no output)";
+        throw new Error(`claude exited with code ${code}: ${detail}`);
       }
-    });
+      return parseClaudeStream(stdout);
+    },
   });
 }

@@ -1,5 +1,6 @@
 import { db } from "./db.js";
-import { submitTask } from "./agents.js";
+import { env } from "./env.js";
+import { submitTask } from "./jobs.js";
 import { getActiveConversationId } from "./conversations.js";
 
 const BOT_KEY = "orchestrator";
@@ -44,16 +45,56 @@ async function telegramCall<T>(token: string, method: string, body?: Record<stri
   return payload.result;
 }
 
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/**
+ * Renders the model's markdown as Telegram HTML. Only a conservative subset is
+ * translated — fenced code, inline code, bold, headings, and links — so a
+ * stray character can't produce invalid markup; anything else stays literal.
+ */
+export function telegramHtml(text: string): string {
+  let out = escapeHtml(text);
+  // Code first, behind placeholders, so formatting inside code survives verbatim.
+  const blocks: string[] = [];
+  out = out.replace(/```[^\n]*\n?([\s\S]*?)```/g, (_m, code: string) => {
+    blocks.push(`<pre>${code.trimEnd()}</pre>`);
+    return `\u0000B${blocks.length - 1}\u0000`;
+  });
+  const spans: string[] = [];
+  out = out.replace(/`([^`\n]+)`/g, (_m, code: string) => {
+    spans.push(`<code>${code}</code>`);
+    return `\u0000S${spans.length - 1}\u0000`;
+  });
+  out = out.replace(/^#{1,6}\s+(.+)$/gm, "<b>$1</b>");
+  out = out.replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
+  out = out.replace(/\[([^\]\n]+)\]\((https?:[^)\s"]+)\)/g, '<a href="$2">$1</a>');
+  return out
+    .replace(/\u0000B(\d+)\u0000/g, (_m, i: string) => blocks[Number(i)])
+    .replace(/\u0000S(\d+)\u0000/g, (_m, i: string) => spans[Number(i)]);
+}
+
 async function sendMessage(token: string, chatId: number, text: string) {
   for (const chunk of splitTelegramMessage(text)) {
-    await telegramCall(token, "sendMessage", { chat_id: chatId, text: chunk });
+    try {
+      await telegramCall(token, "sendMessage", {
+        chat_id: chatId,
+        text: telegramHtml(chunk),
+        parse_mode: "HTML",
+      });
+    } catch (error) {
+      // Bad markup must not lose the reply: resend that chunk unparsed.
+      if (!/parse|entities/i.test((error as Error).message)) throw error;
+      await telegramCall(token, "sendMessage", { chat_id: chatId, text: chunk });
+    }
   }
 }
 
 export async function sendTelegramToOwner(text: string): Promise<boolean> {
-  const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
-  const allowedUserId = Number(process.env.TELEGRAM_ALLOWED_USER_ID);
-  if (!token || !Number.isSafeInteger(allowedUserId) || allowedUserId <= 0) return false;
+  const token = env.TELEGRAM_BOT_TOKEN?.trim();
+  const allowedUserId = env.TELEGRAM_ALLOWED_USER_ID;
+  if (!token || !allowedUserId || allowedUserId <= 0) return false;
   await sendMessage(token, allowedUserId, text);
   return true;
 }
@@ -84,10 +125,10 @@ async function handleMessage(token: string, allowedUserId: number, message: Tele
 }
 
 export function startTelegram(log: (message: string) => void = console.log) {
-  const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
-  const allowedUserId = Number(process.env.TELEGRAM_ALLOWED_USER_ID);
+  const token = env.TELEGRAM_BOT_TOKEN?.trim();
+  const allowedUserId = env.TELEGRAM_ALLOWED_USER_ID;
   if (!token) return;
-  if (!Number.isSafeInteger(allowedUserId) || allowedUserId <= 0) {
+  if (!allowedUserId || allowedUserId <= 0) {
     log("Telegram is configured but disabled until TELEGRAM_ALLOWED_USER_ID is set");
     return;
   }

@@ -4,14 +4,14 @@ import {
   fetchFindings,
   fetchThemes,
   updateFindingRecord,
-  type AgentEvent,
   type Decision,
   type Finding,
   type Theme,
-} from "./api";
+} from "../../api";
+import { useEventRefresh, type EventSubscriber } from "../../hooks/useEventRefresh";
 
 interface Props {
-  onEvent: (listener: (event: AgentEvent) => void) => () => void;
+  onEvent: EventSubscriber;
 }
 
 export function KnowledgePanel({ onEvent }: Props) {
@@ -30,7 +30,7 @@ export function KnowledgePanel({ onEvent }: Props) {
   }, []);
 
   useEffect(refresh, [refresh]);
-  useEffect(() => onEvent((event) => event.type === "knowledge" && refresh()), [onEvent, refresh]);
+  useEventRefresh(onEvent, refresh, "knowledge");
 
   return (
     <div className="knowledge">

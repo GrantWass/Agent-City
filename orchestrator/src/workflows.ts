@@ -1,8 +1,17 @@
 import { db } from "./db.js";
-import { submitTask } from "./agents.js";
+import { env } from "./env.js";
+import { submitTask } from "./jobs.js";
 import { getA2AConversationId } from "./conversations.js";
-import { budgetAvailable, projectCapacityAvailable, providerAvailable, recordProviderFailure, reportIncident, WORKER_ID } from "./control.js";
+import {
+  budgetAvailable,
+  projectCapacityAvailable,
+  providerAvailable,
+  recordProviderFailure,
+  reportIncident,
+} from "./control.js";
 import { emitEvent } from "./events.js";
+import { claimLease, recoverLeases } from "./lease.js";
+import { startPoller } from "./poller.js";
 import {
   INVESTIGATION_OUTPUT_INSTRUCTIONS,
   createFinding,
@@ -45,7 +54,7 @@ interface InvestigationInput {
 
 const LEASE_SECONDS = 120;
 const POLL_MS = 5_000;
-const GLOBAL_CLOUD_CONCURRENCY = Math.max(1, Number(process.env.MAX_CLOUD_CONCURRENCY ?? 2));
+const GLOBAL_CLOUD_CONCURRENCY = env.MAX_CLOUD_CONCURRENCY;
 
 export function enqueueInvestigationWorkflow(input: {
   routineId: string;
@@ -78,7 +87,7 @@ export function enqueueInvestigationWorkflow(input: {
 function cloudRunning(): number {
   return (db.prepare(
     `SELECT count(*) AS n FROM workflow_steps s JOIN agents a ON a.id=s.agent_id
-     WHERE s.status='running' AND a.model_backend IN ('claude-code','codex-cli','deepseek')`
+     WHERE s.status='running' AND a.model_backend IN ('claude-code','codex-cli','opencode','deepseek')`
   ).get() as { n: number }).n;
 }
 
@@ -90,24 +99,26 @@ function runnableSteps(): WorkflowStep[] {
 }
 
 function claim(step: WorkflowStep): boolean {
-  const result = db.prepare(
-    `UPDATE workflow_steps SET lease_owner=?,lease_expires_at=datetime('now',?),status='starting'
-     WHERE id=? AND status='pending' AND (lease_expires_at IS NULL OR lease_expires_at < datetime('now'))`
-  ).run(WORKER_ID, `+${LEASE_SECONDS} seconds`, step.id);
-  return result.changes === 1;
+  return claimLease({
+    table: "workflow_steps",
+    id: step.id,
+    fromStatus: "pending",
+    toStatus: "starting",
+    leaseSeconds: LEASE_SECONDS,
+  });
 }
 
 function providerOf(agentId: string): string {
   return getAgent(agentId)?.modelBackend ?? "unknown";
 }
 
-function canStart(step: WorkflowStep, run: WorkflowRun): boolean {
+function canStart(step: WorkflowStep, run: WorkflowRun): string | null {
   const agent = getAgent(step.agent_id);
-  if (!agent?.enabled) return false;
-  if (!providerAvailable(providerOf(step.agent_id))) return false;
-  if (!budgetAvailable(run.project_id) || !projectCapacityAvailable(run.project_id, run.id)) return false;
-  if (["claude-code", "codex-cli", "deepseek"].includes(agent.modelBackend) && cloudRunning() >= GLOBAL_CLOUD_CONCURRENCY) return false;
-  return true;
+  if (!agent?.enabled) return "agent_disabled";
+  if (!providerAvailable(providerOf(step.agent_id))) return "provider_unavailable";
+  if (!budgetAvailable(run.project_id) || !projectCapacityAvailable(run.project_id, run.id)) return "budget_or_capacity_exceeded";
+  if (["claude-code", "codex-cli", "opencode", "deepseek"].includes(agent.modelBackend) && cloudRunning() >= GLOBAL_CLOUD_CONCURRENCY) return "cloud_concurrency_full";
+  return null;
 }
 
 /** The commands the worktree is validated against, so the implementer is told
@@ -191,7 +202,8 @@ function handleInvestigate(step: WorkflowStep, run: WorkflowRun, result: string)
   const implementer = config.implementerAgentId ? getAgent(config.implementerAgentId) : undefined;
   const eligible = config.autoDispatch && payload.autoEligible && payload.confidence >= 0.8 &&
     ["bug", "maintenance"].includes(payload.kind) && implementer?.enabled &&
-    implementer.modelBackend === "codex-cli" && hasCapability(implementer, "unattended");
+    ["claude-code", "codex-cli", "opencode"].includes(implementer.modelBackend) &&
+    hasCapability(implementer, "unattended");
   if (!eligible || !implementer) return completeRun(run, `Recorded finding #${finding.id}; awaiting review.`);
   db.prepare(
     `INSERT INTO workflow_steps (run_id,step_type,agent_id,input) VALUES (?,'implement',?,?)`
@@ -213,16 +225,16 @@ function reconcileRunning() {
   const steps = db.prepare(`SELECT * FROM workflow_steps WHERE status='running' AND task_id IS NOT NULL`).all() as WorkflowStep[];
   for (const step of steps) {
     const task = db.prepare(`SELECT status,result,error FROM tasks WHERE id=?`).get(step.task_id) as { status: string; result: string | null; error: string | null } | undefined;
-    if (!task || ["queued", "starting", "running", "waiting_for_approval"].includes(task.status)) continue;
+    if (task && ["queued", "starting", "running", "waiting_for_approval"].includes(task.status)) continue;
     const run = db.prepare(`SELECT * FROM workflow_runs WHERE id=?`).get(step.run_id) as WorkflowRun;
-    if (task.status === "done") {
+    if (task?.status === "done") {
       db.prepare(`UPDATE workflow_steps SET status='done',result=?,finished_at=datetime('now') WHERE id=?`).run(task.result, step.id);
       if (step.step_type === "investigate") handleInvestigate(step, run, task.result ?? "");
       else if (step.step_type === "implement") handleImplement(step, run, task.result ?? "");
       continue;
     }
-    const error = task.error ?? "Task failed";
-    const reset = recordProviderFailure(providerOf(step.agent_id), error);
+    const error = task?.error ?? (task ? `Task ${task.status}` : "Task record missing");
+    const reset = task ? recordProviderFailure(providerOf(step.agent_id), error) : null;
     if (step.attempt < step.max_attempts && !reset) {
       db.prepare(`UPDATE workflow_steps SET status='pending',task_id=NULL,error=?,not_before=datetime('now','+10 minutes'),lease_owner=NULL WHERE id=?`).run(error.slice(0, 4000), step.id);
     } else if (reset) {
@@ -235,15 +247,26 @@ function reconcileRunning() {
 }
 
 export function recoverWorkflowLeases() {
-  db.prepare(`UPDATE workflow_steps SET status='pending',lease_owner=NULL,lease_expires_at=NULL
-    WHERE status IN ('starting','running') AND (task_id IS NULL OR lease_expires_at < datetime('now'))`).run();
+  // A step whose task row never materialized has no one to reconcile it, so
+  // its lease is expired regardless of the clock.
+  recoverLeases("workflow_steps", {
+    fromStatuses: ["starting", "running"],
+    toStatus: "pending",
+    where: "(task_id IS NULL OR lease_expires_at < datetime('now'))",
+  });
 }
 
 export function tickWorkflows() {
   reconcileRunning();
   for (const step of runnableSteps()) {
     const run = db.prepare(`SELECT * FROM workflow_runs WHERE id=?`).get(step.run_id) as WorkflowRun;
-    if (!run || !canStart(step, run) || !claim(step)) continue;
+    if (!run) continue;
+    const blocked = canStart(step, run);
+    if (blocked !== null) {
+      db.prepare(`UPDATE workflow_steps SET error=? WHERE id=? AND status='pending'`).run(blocked, step.id);
+      continue;
+    }
+    if (!claim(step)) continue;
     try { startStep(step, run); }
     catch (error) {
       db.prepare(`UPDATE workflow_steps SET status='failed',error=?,finished_at=datetime('now') WHERE id=?`).run(String((error as Error).message), step.id);
@@ -254,8 +277,7 @@ export function tickWorkflows() {
 
 export function startWorkflowWorker() {
   recoverWorkflowLeases();
-  setTimeout(tickWorkflows, 2_000);
-  setInterval(tickWorkflows, POLL_MS);
+  return startPoller(tickWorkflows, POLL_MS, 2_000);
 }
 
 export function listWorkflowRuns(limit = 100) {

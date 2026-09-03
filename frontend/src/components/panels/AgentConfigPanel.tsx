@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   deleteAgent,
   fetchCapabilities,
@@ -16,7 +16,7 @@ import {
   type ToolServerOption,
   type PathCheck,
   type ServerCheck,
-} from "./api";
+} from "../../api";
 
 interface Props {
   agent: Agent | null;
@@ -46,6 +46,10 @@ type Check = { state: "idle" | "testing" | "done"; ok?: boolean; message?: strin
 
 export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
   const [draft, setDraft] = useState<Agent | null>(agent);
+  // The reset effect keys on the selected id only; the ref carries the latest
+  // roster entry so a refresh doesn't clobber in-progress edits.
+  const agentRef = useRef(agent);
+  agentRef.current = agent;
   const [models, setModels] = useState<ModelChoice[]>([]);
   const [toolServers, setToolServers] = useState<ToolServerOption[]>([]);
   const [capabilities, setCapabilities] = useState<string[]>([]);
@@ -55,6 +59,7 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
   const [workspaceCheck, setWorkspaceCheck] = useState<Check>({ state: "idle" });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [savedAt, setSavedAt] = useState(0);
 
   useEffect(() => {
@@ -72,7 +77,7 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
   // Reset the form whenever a different agent is selected. Comparing by id (not
   // object identity) keeps in-progress edits alive across roster refreshes.
   useEffect(() => {
-    setDraft(agent);
+    setDraft(agentRef.current);
     setError("");
     setServerChecks({});
     setWorkspaceCheck({ state: "idle" });
@@ -162,8 +167,9 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
     if (!draft) return;
     setSaving(true);
     setError("");
+    setWarnings([]);
     try {
-      await updateAgent(draft.id, {
+      const saved = await updateAgent(draft.id, {
         name: draft.name,
         role: draft.role,
         systemPrompt: draft.systemPrompt,
@@ -178,6 +184,9 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
       });
       onSaved();
       setSavedAt(Date.now());
+      if (saved.promptWarnings?.length) {
+        setWarnings(saved.promptWarnings);
+      }
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -494,6 +503,15 @@ export function AgentConfigPanel({ agent, agents, onSaved, onDeleted }: Props) {
       </label>
 
       {error && <p className="error">{error}</p>}
+      {warnings.length > 0 && (
+        <div className="config-warnings">
+          {warnings.map((w) => (
+            <p key={w} className="muted small">
+              ⚠ {w}
+            </p>
+          ))}
+        </div>
+      )}
 
       <div className="row config-actions">
         <button onClick={handleSave} disabled={saving || !dirty}>

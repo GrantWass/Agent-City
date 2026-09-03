@@ -3,7 +3,6 @@ import { db } from "../src/db.js";
 import {
   createRoutine,
   isDue,
-  shouldRetryRoutineError,
   updateRoutine,
   type Routine,
 } from "../src/routines.js";
@@ -107,21 +106,17 @@ describe("routine validation", () => {
     updateRoutine("paused", { enabled: true });
     expect(getRoutineRow("paused").last_run_at).toBeTruthy();
   });
+
+  it("round-trips the notify flag", () => {
+    createRoutine({ id: "quiet", agentId: "runner", title: "Q", prompt: "x" });
+    expect(getRoutineRow("quiet").notify).toBe(0);
+    createRoutine({ id: "loud", agentId: "runner", title: "L", prompt: "x", notify: true });
+    expect(getRoutineRow("loud").notify).toBe(1);
+    updateRoutine("loud", { notify: false });
+    expect(getRoutineRow("loud").notify).toBe(0);
+  });
 });
 
 function getRoutineRow(id: string): Routine {
   return db.prepare(`SELECT * FROM routines WHERE id = ?`).get(id) as Routine;
 }
-
-describe("routine retries", () => {
-  it("does not retry quota failures that name a reset", () => {
-    expect(
-      shouldRetryRoutineError(new Error("You've hit your limit · resets 12am (America/Chicago)"))
-    ).toBe(false);
-    expect(shouldRetryRoutineError(new Error("rate limit reached; resets in 2 hours"))).toBe(false);
-  });
-
-  it("still retries transient failures once", () => {
-    expect(shouldRetryRoutineError(new Error("socket hang up"))).toBe(true);
-  });
-});

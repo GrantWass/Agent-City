@@ -1,6 +1,7 @@
+import { env } from "../env.js";
 import type { ChatMessage, ChatResult, ModelBackend, ToolCall, ToolSpec } from "./types.js";
 
-const DEEPSEEK_BASE_URL = process.env.DEEPSEEK_BASE_URL ?? "https://api.deepseek.com";
+const DEEPSEEK_BASE_URL = env.DEEPSEEK_BASE_URL;
 
 function toOpenAiTools(tools: ToolSpec[]) {
   return tools.map((tool) => ({

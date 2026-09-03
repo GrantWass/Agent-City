@@ -1,4 +1,5 @@
 import { db } from "./db.js";
+import type { OpenPrRow } from "./github.js";
 
 /**
  * What happened while you weren't watching. Routines fire overnight, todos get
@@ -55,6 +56,7 @@ export interface Digest {
   failures: TaskRow[];
   todos: { added: TodoChange[]; completed: TodoChange[]; openCount: number };
   blocked: BlockedCall[];
+  prs: OpenPrRow[];
   cost: { costUsd: number; tokens: number; calls: number };
   quiet: boolean;
 }
@@ -163,6 +165,16 @@ export function buildDigest(hours: number = 24): Digest {
     )
     .get(since) as { cost: number; tokens: number; calls: number };
 
+  // Standing state rather than a window event, so it never appears alone and
+  // never makes the digest non-quiet — but when anything else ran, the PRs
+  // waiting on a human belong in the morning brief.
+  const prs = db
+    .prepare(
+      `SELECT repo,number,title,url,is_draft,review_decision,head_branch,base_branch,updated_at
+       FROM discovered_prs ORDER BY repo, number LIMIT 25`
+    )
+    .all() as OpenPrRow[];
+
   const tasks = {
     done: byStatus("done"),
     failed: byStatus("error"),
@@ -177,6 +189,7 @@ export function buildDigest(hours: number = 24): Digest {
     failures,
     todos: { added: stillAdded, completed, openCount },
     blocked,
+    prs,
     cost: { costUsd: usage.cost, tokens: usage.tokens, calls: usage.calls },
     // Nothing to report at all — as opposed to a window where work ran and
     // simply cost nothing, which still deserves the summary.

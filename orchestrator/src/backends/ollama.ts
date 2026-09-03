@@ -1,9 +1,10 @@
+import { env } from "../env.js";
 import type { ChatMessage, ChatResult, ModelBackend, ToolCall, ToolSpec } from "./types.js";
 
-const OLLAMA_HOST = process.env.OLLAMA_HOST ?? "http://localhost:11434";
+const OLLAMA_HOST = env.OLLAMA_HOST;
 // Ollama defaults to a 4k context, which agent workloads (tool specs + history)
 // overflow quickly. ~2GB extra KV cache at 16k for an 8B model.
-const OLLAMA_NUM_CTX = Number(process.env.OLLAMA_NUM_CTX ?? 16384);
+const OLLAMA_NUM_CTX = env.OLLAMA_NUM_CTX;
 
 function toOllamaTools(tools: ToolSpec[]) {
   return tools.map((tool) => ({

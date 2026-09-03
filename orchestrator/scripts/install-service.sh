@@ -20,13 +20,15 @@ if [[ "${1:-}" == "--remove" ]]; then
 fi
 
 # launchd starts processes with a near-empty PATH, so every binary the agents
-# shell out to — node via nvm, Codex/Claude, git, aws — has to be found now and pinned
+# shell out to — node via nvm, Codex/Claude/OpenCode, git, aws — has to be found now and pinned
 # into the plist. A PATH that works in your shell is not in scope here.
 NODE_BIN="$(dirname "$(command -v node)")"
 CODEX_BIN="$(dirname "$(command -v codex)")"
 CLAUDE_BIN="$(command -v claude 2>/dev/null || true)"
+OPENCODE_BIN="$(command -v opencode 2>/dev/null || true)"
 CLI_PATH="$CODEX_BIN"
 if [[ -n "$CLAUDE_BIN" ]]; then CLI_PATH="$CLI_PATH:$(dirname "$CLAUDE_BIN")"; fi
+if [[ -n "$OPENCODE_BIN" ]]; then CLI_PATH="$CLI_PATH:$(dirname "$OPENCODE_BIN")"; fi
 PATH_VALUE="$NODE_BIN:$CLI_PATH:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 echo "Building..."

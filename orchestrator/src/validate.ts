@@ -7,6 +7,8 @@ import {
   DEFAULT_CDP_ENDPOINT,
   type McpServerSpec,
 } from "./mcp.js";
+import { resolvedToolNames } from "./agents.js";
+import type { AgentDef } from "./roster.js";
 
 export interface PathCheck {
   ok: boolean;
@@ -134,4 +136,37 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
     promise,
     new Promise<never>((_, reject) => setTimeout(() => reject(new Error(message)), ms)),
   ]);
+}
+
+export interface PromptToolCheck {
+  /** snake_case names the prompt mentions that resolve to no tool the agent has. */
+  unknown: string[];
+  /** Everything the prompt mentioned, for context. */
+  referenced: string[];
+}
+
+const TOOL_LIKE = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g;
+
+/**
+ * A system prompt that names tools the agent doesn't have is a silent failure:
+ * the model either hallucinates the call or drifts off-task, and nothing
+ * complains at config time. This catches the convention our tools all share —
+ * snake_case names — and reports any that don't resolve. Warning-only: CLI
+ * backends bring native tools we can't enumerate, and prompts may mention
+ * ordinary snake_case words.
+ */
+export async function checkPromptTools(agent: AgentDef): Promise<PromptToolCheck> {
+  // URLs carry query params like ?per_page=25 that match the tool-name shape;
+  // strip them so example API calls in prompts don't read as tool references.
+  const prose = agent.systemPrompt.replace(/https?:\/\/\S+/g, " ");
+  const referenced = [...new Set(prose.match(TOOL_LIKE) ?? [])];
+  let known: Set<string>;
+  try {
+    known = new Set(await resolvedToolNames(agent));
+  } catch {
+    // Tool resolution itself failed (e.g. an MCP server won't start); that is
+    // checkMcpServer's job to report. Don't double-report it here.
+    return { referenced, unknown: [] };
+  }
+  return { referenced, unknown: referenced.filter((name) => !known.has(name)) };
 }

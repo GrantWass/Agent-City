@@ -43,8 +43,13 @@ export function getTodo(id: number): Todo | undefined {
 
 // ---- Dispatch ----------------------------------------------------------------
 
+/** Extra instructions for the dispatcher; `model` is a "<backend>::<model>" choice id. */
+export interface DispatchOptions {
+  model?: string;
+}
+
 /** Starts the item and returns the task id, or null if the agent can't take it. */
-type Dispatcher = (todo: Todo) => number | null;
+type Dispatcher = (todo: Todo, opts?: DispatchOptions) => number | null;
 
 let dispatcher: Dispatcher | null = null;
 
@@ -60,29 +65,19 @@ export function setTodoDispatcher(fn: Dispatcher | null) {
  * Handing an item to an agent is what starts it. Only a change of owner triggers
  * this, so editing the text or priority of running work doesn't restart it.
  */
-function dispatch(todo: Todo): Todo {
+function dispatch(todo: Todo, opts?: DispatchOptions): Todo {
   if (!dispatcher || !todo.assigned_agent_id || todo.status !== "open") return todo;
-
-  db.prepare(
-    `UPDATE todos SET status = 'in_progress', dispatched_at = datetime('now'),
-     updated_at = datetime('now') WHERE id = ?`
-  ).run(todo.id);
-
   let taskId: number | null = null;
   try {
-    taskId = dispatcher(getTodo(todo.id)!);
+    taskId = dispatcher(todo, opts);
   } catch {
     taskId = null;
   }
-
-  if (taskId === null) {
-    // Nobody picked it up (disabled agent, or a note an agent wrote to itself);
-    // put it back so it stays visible as outstanding work.
-    db.prepare(`UPDATE todos SET status = 'open', dispatched_at = NULL WHERE id = ?`).run(todo.id);
-    return getTodo(todo.id)!;
-  }
-
-  db.prepare(`UPDATE todos SET task_id = ? WHERE id = ?`).run(taskId, todo.id);
+  if (taskId === null) return todo;
+  db.prepare(
+    `UPDATE todos SET status='in_progress',task_id=?,dispatched_at=datetime('now'),
+     updated_at=datetime('now') WHERE id=? AND status='open'`
+  ).run(taskId, todo.id);
   emitEvent({ type: "todos" });
   return getTodo(todo.id)!;
 }
@@ -115,19 +110,6 @@ export function failDispatchedTodo(id: number, message: string) {
   emitEvent({ type: "todos" });
 }
 
-/** Reconnect durable task outcomes to todos after a process restart. */
-export function reconcileDispatchedTodos() {
-  const rows = db.prepare(
-    `SELECT td.id,t.status,t.result,t.error FROM todos td
-     JOIN tasks t ON t.id=td.task_id
-     WHERE td.status='in_progress' AND t.status IN ('done','error','cancelled')`
-  ).all() as { id: number; status: string; result: string | null; error: string | null }[];
-  for (const row of rows) {
-    if (row.status === "done") completeDispatchedTodo(row.id, row.result ?? "Completed");
-    else failDispatchedTodo(row.id, row.error ?? `Task ${row.status}`);
-  }
-}
-
 export interface TodoInput {
   text?: string;
   notes?: string;
@@ -137,7 +119,7 @@ export interface TodoInput {
   createdBy?: string;
 }
 
-export function addTodo(input: TodoInput): Todo {
+export function addTodo(input: TodoInput, opts?: DispatchOptions): Todo {
   const text = (input.text ?? "").trim();
   if (!text) throw new Error("Todo text is required");
 
@@ -156,7 +138,7 @@ export function addTodo(input: TodoInput): Todo {
     });
 
   emitEvent({ type: "todos" });
-  return dispatch(getTodo(Number(result.lastInsertRowid))!);
+  return dispatch(getTodo(Number(result.lastInsertRowid))!, opts);
 }
 
 function clampPriority(value: unknown): number {
@@ -164,7 +146,7 @@ function clampPriority(value: unknown): number {
   return Number.isFinite(n) ? Math.min(3, Math.max(1, Math.round(n))) : 2;
 }
 
-export function updateTodo(id: number, patch: TodoInput): Todo | undefined {
+export function updateTodo(id: number, patch: TodoInput, opts?: DispatchOptions): Todo | undefined {
   const before = getTodo(id);
   if (!before) return undefined;
 
@@ -203,7 +185,10 @@ export function updateTodo(id: number, patch: TodoInput): Todo | undefined {
   const after = getTodo(id)!;
   const handedOver =
     after.assigned_agent_id && after.assigned_agent_id !== before.assigned_agent_id;
-  return handedOver ? dispatch(after) : after;
+  // An open item being (re)assigned to an owner is a start or a deliberate retry.
+  // Only a change of owner starts running work, so editing in_progress items won't restart them.
+  const retry = patch.assignedAgentId !== undefined && after.status === "open" && !!after.assigned_agent_id;
+  return handedOver || retry ? dispatch(after, opts) : after;
 }
 
 export function deleteTodo(id: number): boolean {
@@ -254,6 +239,12 @@ export const TODO_WRITE_TOOLS = [
           type: "string",
           description: "Optional agent to own it — naming one starts them on it right away",
         },
+        model: {
+          type: "string",
+          description:
+            "Optional model for the run, as a '<backend>::<model>' id from list_models; " +
+            "only meaningful together with assignedAgentId.",
+        },
       },
       required: ["text"],
     },
@@ -286,6 +277,12 @@ export const TODO_OWNER_TOOLS = [
         id: { type: "number", description: "The todo id" },
         agentId: { type: "string", description: "Agent to own it; empty string to unassign" },
         priority: { type: "number", description: "1 = high, 2 = normal, 3 = low" },
+        model: {
+          type: "string",
+          description:
+            "Optional model for this run only, as a '<backend>::<model>' id from " +
+            "list_models. Omit to use the agent's configured model.",
+        },
       },
       required: ["id"],
     },
@@ -317,14 +314,23 @@ export function callTodoTool(
   if (name === "add_todo") {
     const text = String(args.text ?? "").trim();
     if (!text) return "Error: 'text' is required.";
-    const todo = addTodo({
-      text,
-      notes: typeof args.notes === "string" ? args.notes : "",
-      priority: typeof args.priority === "number" ? args.priority : 2,
-      assignedAgentId: typeof args.assignedAgentId === "string" ? args.assignedAgentId : null,
-      createdBy: callerId,
-    });
-    return `Added #${todo.id}: ${todo.text}`;
+    const model = typeof args.model === "string" && args.model.trim() ? args.model.trim() : undefined;
+    const requestedAgent = typeof args.assignedAgentId === "string" ? args.assignedAgentId : null;
+    const todo = addTodo(
+      {
+        text,
+        notes: typeof args.notes === "string" ? args.notes : "",
+        priority: typeof args.priority === "number" ? args.priority : 2,
+        assignedAgentId: requestedAgent,
+        createdBy: callerId,
+      },
+      model ? { model } : undefined
+    );
+    let result = `Added #${todo.id}: ${todo.text}`;
+    if (requestedAgent && !todo.assigned_agent_id) {
+      result += ` (warning: agent '${requestedAgent}' not found — item is unassigned)`;
+    }
+    return result;
   }
 
   if (name === "complete_todo") {
@@ -338,18 +344,25 @@ export function callTodoTool(
     const id = Number(args.id);
     if (!Number.isFinite(id)) return "Error: 'id' must be a number.";
     const patch: TodoInput = {};
-    if (typeof args.agentId === "string") patch.assignedAgentId = args.agentId || null;
+    const requestedAgent = typeof args.agentId === "string" ? args.agentId || null : undefined;
+    if (requestedAgent !== undefined) patch.assignedAgentId = requestedAgent;
     if (typeof args.priority === "number") patch.priority = args.priority;
     if (!Object.keys(patch).length) return "Error: give an agentId or a priority.";
-    const todo = updateTodo(id, patch);
+    const model = typeof args.model === "string" && args.model.trim() ? args.model.trim() : undefined;
+    const todo = updateTodo(id, patch, model ? { model } : undefined);
     if (!todo) return `Error: no todo with id ${id}.`;
     const owner = todo.assigned_agent_id ? `@${todo.assigned_agent_id}` : "nobody";
+    const withModel = model ? ` on model ${model}` : "";
     const started =
-      todo.status === "in_progress" ? " They have started on it; you'll see the result on the item." : "";
-    return `Updated #${todo.id}: ${todo.text} — assigned to ${owner}, priority ${todo.priority}.${started}`;
+      todo.status === "in_progress"
+        ? ` They have started on it${withModel}; you'll see the result on the item.`
+        : "";
+    let result = `Updated #${todo.id}: ${todo.text} — assigned to ${owner}, priority ${todo.priority}.${started}`;
+    if (requestedAgent && !todo.assigned_agent_id) {
+      result += ` (warning: agent '${requestedAgent}' not found — assignment was cleared)`;
+    }
+    return result;
   }
 
   return `Error: unknown todo tool '${name}'`;
 }
-
-export const TODO_TOOL_NAMES = TODO_TOOLS.map((t) => t.name);

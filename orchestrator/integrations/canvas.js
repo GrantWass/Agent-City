@@ -40,12 +40,19 @@ const server = new McpServer({ name: "canvas", version: "0.1.0" });
 
 server.tool(
   "list_courses",
-  "List the user's active Canvas courses (id, name). Note: courses from past semesters " +
-    "often remain 'active' — when the user says 'my classes', prefer the most recent term.",
+  "List the user's active Canvas courses (id, name, term). Courses from past semesters " +
+    "often remain 'active' — pick courses by term (e.g. 'Fall 2026'), not by active status.",
   {},
   async () => {
-    const courses = await canvas("/courses", { enrollment_state: "active" });
-    return text(courses.map((c) => ({ id: c.id, name: (c.name ?? c.course_code ?? "").trim() })));
+    const courses = await canvas("/courses", { enrollment_state: "active", include: "term" });
+    return text(
+      courses.map((c) => ({
+        id: c.id,
+        name: (c.name ?? c.course_code ?? "").trim(),
+        term: c.term?.name,
+        started_at: c.start_at,
+      }))
+    );
   }
 );
 

@@ -6,7 +6,7 @@ import {
   type Agent,
   type AgentEvent,
   type PendingApproval,
-} from "./api";
+} from "../api";
 
 interface Props {
   agents: Agent[];

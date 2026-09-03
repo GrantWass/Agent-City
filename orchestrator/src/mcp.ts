@@ -1,6 +1,8 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import fs from "node:fs";
+import { env } from "./env.js";
+import { z } from "zod";
 
 export interface McpServerConfig {
   id: string;
@@ -33,6 +35,7 @@ async function getClient(config: McpServerConfig): Promise<Client> {
     if (cached.key === key) return cached.client;
     // Same id, different target: drop the stale connection rather than serve it.
     clients.delete(config.id);
+    void cached.client.close().catch(() => {});
   }
 
   // Pass the orchestrator's full environment through — the SDK's default child env
@@ -178,13 +181,14 @@ export function nodeServer(id: string, scriptPath: string, extraArgs: string[] =
  * The serializable form of a server, stored per-agent in the DB. Keeping it
  * declarative is what lets the UI attach a tool without a code change.
  */
-export type McpServerSpec =
-  | { id: string; kind: "filesystem"; dir: string; onlyTools?: string[] }
-  // args are appended after the script, e.g. the workspace directory a
-  // per-agent server should be scoped to.
-  | { id: string; kind: "node"; script: string; args?: string[] }
-  | { id: string; kind: "command"; command: string; args?: string[]; onlyTools?: string[] }
-  | { id: string; kind: "browser"; cdpEndpoint?: string; onlyTools?: string[] };
+const baseSpec = { id: z.string().trim().min(1), onlyTools: z.array(z.string()).optional() };
+export const mcpServerSpecSchema = z.discriminatedUnion("kind", [
+  z.object({ ...baseSpec, kind: z.literal("filesystem"), dir: z.string().min(1) }),
+  z.object({ ...baseSpec, kind: z.literal("node"), script: z.string().min(1), args: z.array(z.string()).optional() }),
+  z.object({ ...baseSpec, kind: z.literal("command"), command: z.string().min(1), args: z.array(z.string()).optional() }),
+  z.object({ ...baseSpec, kind: z.literal("browser"), cdpEndpoint: z.string().url().optional() }),
+]);
+export type McpServerSpec = z.infer<typeof mcpServerSpecSchema>;
 
 /**
  * NOT ATTACHED TO ANY AGENT BY DEFAULT. Browser control is supported but off:
@@ -195,7 +199,7 @@ export type McpServerSpec =
  *
  * Where the user's Chrome exposes the DevTools Protocol (see scripts/chrome-debug.sh).
  */
-export const DEFAULT_CDP_ENDPOINT = process.env.BROWSER_CDP_URL ?? "http://localhost:9222";
+export const DEFAULT_CDP_ENDPOINT = env.BROWSER_CDP_URL;
 
 /**
  * The subset of @playwright/mcp's 24 tools worth offering by default. The full set
@@ -249,5 +253,13 @@ export function resolveServer(spec: McpServerSpec): McpServerConfig {
 }
 
 export function disconnectServer(id: string) {
+  const cached = clients.get(id);
   clients.delete(id);
+  if (cached) void cached.client.close().catch(() => {});
+}
+
+export async function closeAllServers() {
+  const open = [...clients.values()];
+  clients.clear();
+  await Promise.allSettled(open.map(({ client }) => client.close()));
 }

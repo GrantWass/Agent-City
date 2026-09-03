@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isFallbackWorthy, isNetworkError, isRetryableTaskError } from "../src/agents.js";
+import { canFallbackToLocal, isFallbackWorthy, isNetworkError, isRetryableTaskError } from "../src/agents.js";
 
 describe("isNetworkError", () => {
   it("recognizes connectivity failures", () => {
@@ -24,6 +24,15 @@ describe("isFallbackWorthy", () => {
     expect(isFallbackWorthy(new Error("fetch failed"))).toBe(true);
     expect(isFallbackWorthy(new Error("DeepSeek request failed: 401 unauthorized"))).toBe(false);
     expect(isFallbackWorthy(new Error("Unknown agent: bogus"))).toBe(false);
+  });
+});
+
+describe("canFallbackToLocal", () => {
+  it("does not replace a stateful coding CLI run with a text-only model", () => {
+    const timeout = new Error("Codex CLI task timed out after 45 minutes");
+    expect(canFallbackToLocal("codex-cli", timeout)).toBe(false);
+    expect(canFallbackToLocal("claude-code", timeout)).toBe(false);
+    expect(canFallbackToLocal("deepseek", new Error("fetch failed"))).toBe(true);
   });
 });
 

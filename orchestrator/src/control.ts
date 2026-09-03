@@ -1,7 +1,11 @@
-import { randomUUID } from "node:crypto";
 import { db } from "./db.js";
 import { emitEvent } from "./events.js";
 import { notify } from "./notify.js";
+import { toSqliteStamp, extractError } from "./util.js";
+
+// Re-exported for callers that still associate the worker identity with the
+// control plane; the single definition lives beside the lease machinery.
+export { WORKER_ID } from "./lease.js";
 
 export interface ProviderState {
   provider: string;
@@ -12,10 +16,6 @@ export interface ProviderState {
   checked_at: string;
 }
 
-function sqliteStamp(date: Date): string {
-  return date.toISOString().replace("T", " ").slice(0, 19);
-}
-
 function nextLocalMidnight(): Date {
   const date = new Date();
   date.setHours(24, 1, 0, 0);
@@ -23,7 +23,7 @@ function nextLocalMidnight(): Date {
 }
 
 export function quotaResetAt(error: unknown): Date | null {
-  const message = String((error as Error)?.message ?? error);
+  const message = extractError(error);
   if (!/(?:hit your limit|quota|rate.?limit)[\s\S]{0,200}\breset(?:s|ting)?\b/i.test(message)) return null;
   const relative = message.match(/resets?\s+in\s+(\d+)\s*(minute|hour)/i);
   if (relative) {
@@ -33,15 +33,43 @@ export function quotaResetAt(error: unknown): Date | null {
   return nextLocalMidnight();
 }
 
+// A degraded provider with no known reset is retried after this long without
+// a successful or failing call; the next real failure re-marks it immediately.
+const DEGRADED_RECOVERY_MS = 15 * 60 * 1000;
+
+function expired(state: ProviderState): boolean {
+  if (state.status === "unavailable") {
+    return !state.unavailable_until ||
+      new Date(`${state.unavailable_until}Z`).getTime() <= Date.now();
+  }
+  if (state.status === "degraded") {
+    return new Date(`${state.checked_at}Z`).getTime() <= Date.now() - DEGRADED_RECOVERY_MS;
+  }
+  return false;
+}
+
 export function getProviderState(provider: string): ProviderState {
-  return (db.prepare(`SELECT * FROM provider_state WHERE provider = ?`).get(provider) as ProviderState | undefined) ?? {
-    provider, status: "available", unavailable_until: null, failure_reason: null,
-    consecutive_failures: 0, checked_at: sqliteStamp(new Date()),
-  };
+  const state = db.prepare(`SELECT * FROM provider_state WHERE provider = ?`).get(provider) as
+    | ProviderState
+    | undefined;
+  if (!state) {
+    return {
+      provider, status: "available", unavailable_until: null, failure_reason: null,
+      consecutive_failures: 0, checked_at: toSqliteStamp(new Date()),
+    };
+  }
+  // Health rows must decay on read: nothing else runs unless something believes
+  // a provider is usable, so a stale outage would otherwise deadlock dispatch.
+  if (expired(state)) {
+    markProviderAvailable(provider);
+    return { ...state, status: "available", unavailable_until: null, failure_reason: null, consecutive_failures: 0 };
+  }
+  return state;
 }
 
 export function listProviderStates(): ProviderState[] {
-  return db.prepare(`SELECT * FROM provider_state ORDER BY provider`).all() as ProviderState[];
+  return db.prepare(`SELECT provider FROM provider_state ORDER BY provider`).all()
+    .map((row) => getProviderState((row as { provider: string }).provider));
 }
 
 export function providerAvailable(provider: string): boolean {
@@ -54,7 +82,7 @@ export function providerAvailable(provider: string): boolean {
 }
 
 export function recordProviderFailure(provider: string, error: unknown): Date | null {
-  const reason = String((error as Error)?.message ?? error).slice(0, 2000);
+  const reason = extractError(error).slice(0, 2000);
   const reset = quotaResetAt(error);
   db.prepare(
     `INSERT INTO provider_state
@@ -64,13 +92,24 @@ export function recordProviderFailure(provider: string, error: unknown): Date | 
        status=excluded.status, unavailable_until=excluded.unavailable_until,
        failure_reason=excluded.failure_reason,
        consecutive_failures=provider_state.consecutive_failures+1, checked_at=datetime('now')`
-  ).run(provider, reset ? "unavailable" : "degraded", reset ? sqliteStamp(reset) : null, reason);
+  ).run(provider, reset ? "unavailable" : "degraded", reset ? toSqliteStamp(reset) : null, reason);
   emitEvent({ type: "control" });
   if (reset) {
     void reportIncident(
       `provider:${provider}:quota`, `${provider} unavailable`,
       `Work is deferred until ${reset.toLocaleString()}. ${reason}`, "high"
     );
+  } else {
+    // Notify on the 3rd consecutive failure — first two may be transient.
+    const row = db.prepare(
+      `SELECT consecutive_failures FROM provider_state WHERE provider = ?`
+    ).get(provider) as { consecutive_failures: number } | undefined;
+    if (row && row.consecutive_failures === 3) {
+      void reportIncident(
+        `provider:${provider}:failed`, `${provider} degraded`,
+        `${row.consecutive_failures} consecutive failures. Latest: ${reason}`, "default"
+      );
+    }
   }
   return reset;
 }
@@ -142,5 +181,3 @@ export function projectCapacityAvailable(projectId: string | null, workflowRunId
   ).get(workflowRunId ?? null, workflowRunId ?? null, projectId) as { cap: number; active: number } | undefined;
   return !row || row.active < row.cap;
 }
-
-export const WORKER_ID = `${process.pid}:${randomUUID().slice(0, 8)}`;

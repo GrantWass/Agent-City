@@ -10,6 +10,7 @@ import {
   getSummaryState,
   listConversations,
   maybeSetTitle,
+  searchAllHistory,
   searchHistory,
   setSummaryState,
 } from "../src/conversations.js";
@@ -72,6 +73,35 @@ describe("conversations", () => {
     expect(searchHistory("tester", "vermilion", c.id).length).toBe(0);
     // other agents can't see it
     expect(searchHistory("someone-else", "vermilion", current.id).length).toBe(0);
+  });
+
+  it("recalls the agent's own statements in the current thread when asked", () => {
+    const current = createConversation("tester");
+    insertMessage("tester", current.id, "user", "Praxist, is that worth looking into?");
+    insertMessage("tester", current.id, "assistant", "Praxist appears to be unrelated to our stack");
+
+    // default: the live thread is excluded
+    expect(searchHistory("tester", "Praxist", current.id).length).toBe(0);
+    // includeCurrent: the agent can recover what it said here after compression
+    const hits = searchHistory("tester", "Praxist", current.id, true);
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.map((h) => h.content).join(" ")).toContain("Praxist");
+  });
+
+  it("searchAllHistory searches every agent, not just the caller", () => {
+    db.prepare(
+      `INSERT OR IGNORE INTO agents (id, name, role, model_backend, model) VALUES ('builder', 'Builder', 'test', 'ollama', 'x')`
+    ).run();
+    const mine = createConversation("tester");
+    insertMessage("tester", mine.id, "assistant", "the fleet switched to margaritaville for deploys");
+    const theirs = createConversation("builder");
+    insertMessage("builder", theirs.id, "assistant", "I rebuilt margaritaville's config last night");
+
+    const hits = searchAllHistory("margaritaville");
+    expect(hits.map((h) => h.agent_id).sort()).toEqual(["builder", "tester"]);
+    expect(hits.every((h) => h.content.includes("margaritaville"))).toBe(true);
+    expect(searchAllHistory("   !!  ")).toEqual([]);
+    expect(searchAllHistory("nonesuch-unique-term")).toEqual([]);
   });
 
   it("delete purges messages and the search index", () => {

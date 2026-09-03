@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import {
   clearCompletedTodos,
   createTodo,
@@ -6,34 +6,26 @@ import {
   fetchTodos,
   updateTodo,
   type Agent,
-  type AgentEvent,
   type Todo,
-} from "./api";
+} from "../../api";
+import { useEventRefresh, type EventSubscriber } from "../../hooks/useEventRefresh";
+import { useResource } from "../../hooks/useResource";
 
 interface Props {
   agents: Agent[];
-  onEvent: (listener: (event: AgentEvent) => void) => () => void;
+  onEvent: EventSubscriber;
 }
 
 const PRIORITY_LABEL: Record<number, string> = { 1: "high", 2: "normal", 3: "low" };
 
 export function TodoPanel({ agents, onEvent }: Props) {
-  const [todos, setTodos] = useState<Todo[]>([]);
+  const resource = useResource(() => fetchTodos("all"));
+  const todos = resource.data ?? [];
+  const { refresh } = resource;
   const [draft, setDraft] = useState("");
   const [showDone, setShowDone] = useState(false);
 
-  const refresh = useCallback(() => {
-    fetchTodos("all").then(setTodos).catch(console.error);
-  }, []);
-
-  useEffect(refresh, [refresh]);
-
-  // Agents write to this list through their tools, so follow the server's signal.
-  useEffect(() => {
-    return onEvent((event) => {
-      if (event.type === "todos") refresh();
-    });
-  }, [onEvent, refresh]);
+  useEventRefresh(onEvent, refresh, "todos");
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();

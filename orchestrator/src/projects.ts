@@ -3,6 +3,7 @@ import path from "node:path";
 import { db } from "./db.js";
 import { emitEvent } from "./events.js";
 import { githubSlug } from "./worktree.js";
+import { patchRow } from "./db-patch.js";
 
 export interface Project {
   id: string;
@@ -103,16 +104,7 @@ export function updateProject(id: string, input: ProjectInput): Project | undefi
     dailyBudgetUsd: ["daily_budget_usd", (v) => Math.max(0, Number(v))],
     enabled: ["enabled", (v) => v ? 1 : 0],
   };
-  const sets: string[] = [];
-  const values: unknown[] = [];
-  for (const [key, [column, transform]] of Object.entries(map)) {
-    if (!(key in input)) continue;
-    sets.push(`${column} = ?`);
-    values.push(transform((input as Record<string, unknown>)[key]));
-  }
-  if (sets.length) {
-    sets.push("updated_at = datetime('now')");
-    db.prepare(`UPDATE projects SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
+  if (patchRow(db, "projects", id, input as Record<string, unknown>, map, true)) {
     emitEvent({ type: "control" });
   }
   return getProject(id);

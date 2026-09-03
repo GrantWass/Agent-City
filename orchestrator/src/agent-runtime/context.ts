@@ -1,13 +1,13 @@
-import { db } from "./db.js";
-import { getSummaryState, setSummaryState } from "./conversations.js";
-import type { ChatMessage } from "./backends/index.js";
+import { db } from "../db.js";
+import { getSummaryState, setSummaryState, pruneA2AMessages } from "../conversations.js";
+import type { ChatMessage } from "../backends/index.js";
 import {
   allocateBudget,
   classifyMessageAge,
   compressToTier,
   estimateTokens,
   trimToTokenBudget,
-} from "./tokenizer.js";
+} from "../tokenizer.js";
 
 interface HistoryRow {
   id: number;
@@ -26,6 +26,11 @@ export async function buildContext(
   modelName: string,
   chat: (messages: ChatMessage[], system: string) => Promise<{ content: string | null }>
 ): Promise<{ history: ChatMessage[]; summary: string; used: number; budget: number }> {
+  // Trim A2A conversations that have grown past the cap before loading history.
+  const conv = db.prepare(`SELECT agent_id, kind FROM conversations WHERE id=?`).get(conversationId) as
+    { agent_id: string; kind: string } | undefined;
+  if (conv?.kind === "a2a") pruneA2AMessages(conv.agent_id);
+
   const rows = getHistory(conversationId);
   const budget = allocateBudget(modelName).conversationHistory;
   const history: ChatMessage[] = [];
@@ -71,7 +76,7 @@ export async function buildContext(
   return { history, summary, used, budget };
 }
 
-export const MAX_TOOL_ROUNDS = 6;
+export const MAX_TOOL_ROUNDS = 12;
 const VERBATIM_TOOL_ROUNDS = 2;
 
 function oversizeNote(original: string, kept: string): string {

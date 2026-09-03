@@ -8,9 +8,12 @@ export type AgentEvent =
       conversationId: number;
       role: "user" | "assistant";
       content: string;
+      /** Present when the message belongs to a durable task; lets clients tie a
+       * live event back to /tasks/:id/traces. */
+      taskId?: number;
     }
   | { type: "backend"; agentId: string; modelBackend: string; model: string }
-  | { type: "tool_call"; agentId: string; tool: string; detail: string }
+  | { type: "tool_call"; agentId: string; tool: string; detail: string; taskId?: number }
   // How much of the history budget this turn actually used, so the UI can show
   // context pressure instead of the user guessing when to start a new thread.
   | {

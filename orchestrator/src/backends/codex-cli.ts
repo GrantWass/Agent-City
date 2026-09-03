@@ -1,6 +1,7 @@
-import { spawn } from "node:child_process";
+import { safeProgressText, type AgentProgressEvent } from "../agent-runtime/progress.js";
+import { runCliProcess } from "./cli-process.js";
 
-const CODEX_TIMEOUT_MS = 10 * 60 * 1000;
+const CODEX_TIMEOUT_MS = 45 * 60 * 1000;
 
 export interface CodexCliResult {
   result: string;
@@ -13,13 +14,66 @@ export interface CodexCliOptions {
   model?: string;
   mcpServers?: Record<string, { command: string; args: string[] }>;
   signal?: AbortSignal;
+  /** Receives bounded operational events while the JSONL stream is still running. */
+  onProgress?: (event: AgentProgressEvent) => void;
 }
 
 interface CodexEvent {
   type?: string;
   thread_id?: string;
-  item?: { type?: string; text?: string };
+  item?: {
+    id?: string;
+    type?: string;
+    text?: string;
+    command?: string;
+    status?: string;
+    exit_code?: number;
+    tool?: string;
+    name?: string;
+  };
+  message?: string;
+  error?: { code?: string; message?: string };
   usage?: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number };
+}
+
+/** Maps the public JSONL stream to operational metadata, excluding reasoning and output. */
+export function codexProgressEvent(event: CodexEvent): AgentProgressEvent | null {
+  if (event.type === "turn.failed" || event.type === "error") {
+    return {
+      phase: event.type === "error" ? "error" : "failed",
+      itemType: "turn",
+      error: safeProgressText(event.error?.message ?? event.message),
+    };
+  }
+  const phase = event.type === "item.started"
+    ? "started"
+    : event.type === "item.completed"
+      ? "completed"
+      : null;
+  const item = event.item;
+  if (!phase || !item?.type || item.type === "reasoning" || item.type === "agent_message") {
+    return null;
+  }
+  const base = {
+    phase,
+    itemId: safeProgressText(item.id),
+    status: safeProgressText(item.status),
+  } as const;
+  if (item.type === "command_execution") {
+    return {
+      ...base,
+      itemType: "command",
+      command: safeProgressText(item.command),
+      exitCode: Number.isInteger(item.exit_code) ? item.exit_code : undefined,
+    };
+  }
+  if (item.type === "file_change") return { ...base, itemType: "file_change" };
+  if (item.type === "mcp_tool_call") {
+    return { ...base, itemType: "mcp_tool", tool: safeProgressText(item.tool ?? item.name) };
+  }
+  if (item.type === "web_search") return { ...base, itemType: "web_search" };
+  if (item.type === "plan_update") return { ...base, itemType: "plan" };
+  return null;
 }
 
 /** Parses the stable JSONL event stream emitted by `codex exec --json`. */
@@ -80,45 +134,25 @@ export function runCodexCli(
   if (options.sessionId) args.push("resume", options.sessionId);
   args.push(prompt);
 
-  return new Promise((resolve, reject) => {
-    const child = spawn("codex", args, {
-      cwd,
-      env: process.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const abort = () => child.kill("SIGTERM");
-    options.signal?.addEventListener("abort", abort, { once: true });
-    let stdout = "";
-    let stderr = "";
-    const timer = setTimeout(() => {
-      child.kill("SIGTERM");
-      reject(new Error("Codex CLI task timed out after 10 minutes"));
-    }, CODEX_TIMEOUT_MS);
-
-    child.stdout.on("data", (chunk) => (stdout += chunk));
-    child.stderr.on("data", (chunk) => (stderr += chunk));
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      options.signal?.removeEventListener("abort", abort);
-      if (options.signal?.aborted) {
-        reject(new Error("Task cancelled"));
-        return;
-      }
+  return runCliProcess({
+    command: "codex", args, cwd, signal: options.signal, label: "Codex CLI task",
+    timeoutMs: CODEX_TIMEOUT_MS,
+    onLine: (line) => {
+      try {
+        const progress = codexProgressEvent(JSON.parse(line) as CodexEvent);
+        if (progress) options.onProgress?.(progress);
+      } catch { /* final parser retains diagnostics */ }
+    },
+    finish: ({ stdout, stderr, code }) => {
       if (code !== 0) {
         const detail = [stderr.trim(), stdout.trim()].filter(Boolean).join("\n") || "(no output)";
-        reject(new Error(`codex exited with code ${code}: ${detail}`));
-        return;
+        throw new Error(`codex exited with code ${code}: ${detail}`);
       }
       const parsed = parseCodexEvents(stdout);
       if (!parsed.result) {
-        reject(new Error(`Codex CLI returned no final message: ${stdout.slice(0, 500)}`));
-        return;
+        throw new Error(`Codex CLI returned no final message: ${stdout.slice(0, 500)}`);
       }
-      resolve(parsed);
-    });
+      return parsed;
+    },
   });
 }

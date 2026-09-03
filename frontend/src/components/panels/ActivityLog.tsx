@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Agent, AgentEvent } from "./api";
+import type { Agent, AgentEvent } from "../../api";
 
 interface Entry {
   id: number;

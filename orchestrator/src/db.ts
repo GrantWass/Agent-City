@@ -1,12 +1,12 @@
 import Database from "better-sqlite3";
 import path from "node:path";
 import fs from "node:fs";
+import { env } from "./env.js";
 
 const DATA_DIR = path.resolve(import.meta.dirname, "../data");
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-// AGENT_DB overrides the path (tests use ":memory:").
-const DB_PATH = process.env.AGENT_DB ?? path.join(DATA_DIR, "agents.sqlite");
+const DB_PATH = env.AGENT_DB ?? path.join(DATA_DIR, "agents.sqlite");
 export const db = new Database(DB_PATH);
 db.pragma("journal_mode = WAL");
 db.pragma("foreign_keys = ON");
@@ -32,6 +32,7 @@ db.exec(`
     auto_approve TEXT NOT NULL DEFAULT '[]',
     -- Free-text grouping label for the sidebar; '' means ungrouped.
     category TEXT NOT NULL DEFAULT '',
+    project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
     enabled INTEGER NOT NULL DEFAULT 1,
     sort_order INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'idle',
@@ -50,6 +51,7 @@ db.exec(`
     summarized_through INTEGER NOT NULL DEFAULT 0,
     claude_session_id TEXT,
     codex_session_id TEXT,
+    opencode_session_id TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
@@ -84,15 +86,29 @@ db.exec(`
     task_envelope TEXT NOT NULL DEFAULT '{}',
     execution_options TEXT NOT NULL DEFAULT '{}',
     warnings TEXT NOT NULL DEFAULT '[]',
+    parent_task_id INTEGER,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     started_at TEXT,
     finished_at TEXT
   );
 
   CREATE INDEX IF NOT EXISTS idx_tasks_agent ON tasks(agent_id, created_at);
-  -- idx_tasks_runnable is created after the migrations below: the queue columns
-  -- it indexes arrive via addColumn, and CREATE TABLE IF NOT EXISTS does not add
-  -- them to a tasks table that predates them.
+  CREATE INDEX IF NOT EXISTS idx_tasks_runnable ON tasks(status, not_before, lease_expires_at);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_idempotency
+    ON tasks(idempotency_key) WHERE idempotency_key IS NOT NULL;
+
+  CREATE TABLE IF NOT EXISTS task_effects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at TEXT,
+    UNIQUE(task_id, kind)
+  );
 
   CREATE TABLE IF NOT EXISTS execution_traces (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -129,7 +145,8 @@ db.exec(`
     arguments TEXT NOT NULL,
     reason TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'pending',
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    decided_at TEXT
   );
 
   CREATE TABLE IF NOT EXISTS denied_approvals (
@@ -157,12 +174,15 @@ db.exec(`
     workflow TEXT NOT NULL DEFAULT 'standard',
     implementer_agent_id TEXT,
     auto_dispatch INTEGER NOT NULL DEFAULT 0,
+    project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+    notify INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
   CREATE TABLE IF NOT EXISTS findings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     routine_id TEXT REFERENCES routines(id) ON DELETE SET NULL,
+    project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
     source_task_id INTEGER,
     investigator_agent_id TEXT NOT NULL,
     implementer_agent_id TEXT,
@@ -181,6 +201,10 @@ db.exec(`
     implementation_task_id INTEGER,
     implementation_result TEXT,
     pr_url TEXT,
+    pr_opened_at TEXT,
+    verification_status TEXT NOT NULL DEFAULT 'unverified',
+    merged_at TEXT,
+    duplicate_count INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
@@ -192,7 +216,10 @@ db.exec(`
     decision TEXT NOT NULL,
     rationale TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'active',
+    project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
     supersedes_id INTEGER REFERENCES decisions(id) ON DELETE SET NULL,
+    reviewed_at TEXT,
+    superseded_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
@@ -200,6 +227,7 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL UNIQUE,
     summary TEXT NOT NULL DEFAULT '',
+    project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
     status TEXT NOT NULL DEFAULT 'emerging',
     occurrence_count INTEGER NOT NULL DEFAULT 0,
     first_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -350,6 +378,33 @@ db.exec(`
     synced_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
+  -- Every open pull request found on an enabled project's repository, whether
+  -- or not it came from one of our own workflows. Refreshed by the periodic
+  -- GitHub sync; list_open_prs and the digest read this instead of shelling out.
+  CREATE TABLE IF NOT EXISTS discovered_prs (
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    head_branch TEXT NOT NULL DEFAULT '',
+    base_branch TEXT NOT NULL DEFAULT '',
+    is_draft INTEGER NOT NULL DEFAULT 0,
+    review_decision TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT '',
+    synced_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (repo, number)
+  );
+  CREATE INDEX IF NOT EXISTS idx_discovered_prs_repo ON discovered_prs(repo);
+
+  -- GitHub repos a scouting routine has already reported, so daily trend
+  -- reports are deltas ("new since yesterday") instead of the same list again.
+  CREATE TABLE IF NOT EXISTS scouted_repos (
+    full_name TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT '',
+    first_reported_at TEXT NOT NULL DEFAULT (datetime('now')),
+    last_reported_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
   -- One shared backlog for the whole system. Agents read and write it through
   -- built-in tools, so there is a single source of truth instead of a per-agent file.
   CREATE TABLE IF NOT EXISTS todos (
@@ -387,94 +442,186 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_usage_agent ON usage_events(agent_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_events(created_at);
-`);
+ `);
 
-// ---- Migrations --------------------------------------------------------------
-// CREATE TABLE IF NOT EXISTS never alters an existing table, so columns added
-// after a database was first created have to be applied explicitly.
-
-function columns(table: string): string[] {
-  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
-  return rows.map((r) => r.name);
+// --- One-off migration: fix pre-monorepo prediction-markets paths/prompts ---
+// Agents seeded before the monorepo import had workspace_dir = .../prediction-markets/Arb
+// (no apps/ segment) and prompts that said "four repositories" / "Owns the Arb repo".
+// A CREATE TABLE IF NOT EXISTS never rewrites those rows, so patch them in place.
+try {
+  // Workspace dir: Arb and Whales moved under apps/
+  db.prepare(
+    `UPDATE agents SET workspace_dir = replace(workspace_dir, '/prediction-markets/Arb', '/prediction-markets/apps/Arb')
+     WHERE workspace_dir LIKE '%/prediction-markets/Arb%' AND workspace_dir NOT LIKE '%/prediction-markets/apps/Arb%'`
+  ).run();
+  db.prepare(
+    `UPDATE agents SET workspace_dir = replace(workspace_dir, '/prediction-markets/Whales', '/prediction-markets/apps/Whales')
+     WHERE workspace_dir LIKE '%/prediction-markets/Whales%' AND workspace_dir NOT LIKE '%/prediction-markets/apps/Whales%'`
+  ).run();
+  // Prompt phrasing: repo -> app, "four repositories" -> monorepo
+  db.prepare(
+    `UPDATE agents SET system_prompt = replace(system_prompt, 'Owns the Arb repo', 'Owns the Arb app')
+     WHERE id='arb' AND system_prompt LIKE '%Owns the Arb repo%'`
+  ).run();
+  db.prepare(
+    `UPDATE agents SET system_prompt = replace(system_prompt, 'Owns the Whales repo', 'Owns the Whales app')
+     WHERE id='whales' AND system_prompt LIKE '%Owns the Whales repo%'`
+  ).run();
+  db.prepare(
+    `UPDATE agents SET system_prompt = replace(system_prompt, 'four repositories under ~/Documents/GitHub/prediction-markets', 'one monorepo at prediction-markets/ with four apps')
+     WHERE id='pm-strategy' AND system_prompt LIKE '%four repositories%'`
+  ).run();
+  // Old constitution-less prompts get the constitution header injected (idempotent)
+  for (const id of ["arb", "whales"]) {
+    const row = db.prepare(`SELECT system_prompt FROM agents WHERE id=?`).get(id) as { system_prompt: string } | undefined;
+    if (row && !row.system_prompt.includes("RESEARCH_CONSTITUTION.md")) {
+      const header =
+        id === "arb"
+          ? "Shared research constitution: read ../../docs/RESEARCH_CONSTITUTION.md first. It defines the objective (repeatable net profit after fees/spread/slippage/latency/risk), the loop, rigor, evidence states, and budget. This app is a library, not a research program — you have no ledger.\n\n"
+          : "Shared research constitution: read ../../docs/RESEARCH_CONSTITUTION.md first. It defines the objective (repeatable net profit after all costs), the mandatory loop, rigor, evidence states, and budget. Your ledger is docs/RESEARCH.md and your promotion bar is implicit — read the constitution and your AGENTS.md router before any experiment.\n\n";
+      // Inject after first paragraph (first blank line)
+      const patched = row.system_prompt.replace("\n\n", `\n\n${header}`);
+      db.prepare(`UPDATE agents SET system_prompt=? WHERE id=?`).run(patched, id);
+    }
+  }
+  // Routine prompts that still name the old pre-monorepo project ids (seeded before the migration).
+  db.prepare(
+    `UPDATE routines SET prompt = replace(prompt, 'nnviz, portfolio, ultron', 'skeptic, kalshi-quant, whales, arb')
+     WHERE prompt LIKE '%nnviz, portfolio, ultron%'`
+  ).run();
+  db.prepare(
+    `UPDATE routines SET prompt = replace(prompt, 'research→scout/skeptic', 'research→scout/market-research/pm-strategy')
+     WHERE prompt LIKE '%research→scout/skeptic%'`
+  ).run();
+  // Backfill new prediction-market routines into existing DBs (seedDefaults only runs on empty DB).
+  const _newRoutines: Array<{ id: string; agent_id: string; title: string; schedule: string; prompt: string }> = [
+    {
+      id: "skeptic-daily",
+      agent_id: "skeptic",
+      title: "Skeptic daily research",
+      schedule: "0 6 * * *",
+      prompt:
+        "Run the skeptic research loop per docs/RESEARCH_CONSTITUTION.md (layer 1) and apps/skeptic/AGENTS.md (layer 2). " +
+        "Steps: read docs/RESEARCH.md ledger + docs/PROMOTION_RULE.md (frozen bar) + research/INDEX.md, inventory prior capsules and ledger rows searched, rank hypotheses by EVoI honoring the 70% validating / 30% new budget, preregister a brief.md (hypothesis, mechanism, immutable window, bar, exact commands) before running, execute via scripts/iterate.py (params/data/status/propose/apply), verify with scripts/healthcheck.py + parity/timing checks, then document a ledger row with evidence state (Established/Provisional/Inconclusive/Refuted/Diagnostic/Blocked) plus sample, clustered uncertainty, assumptions, and reversal condition. " +
+        "Change one knob at a time via params.py. If Inconclusive, respect the frozen-knob cooldown; do not spin a variant. Emit the capsule path, ledger diff, and verifier-ready commands. If nothing clears the bar, document the Inconclusive and stop.",
+    },
+    {
+      id: "whales-daily",
+      agent_id: "whales",
+      title: "Whales daily validation",
+      schedule: "30 6 * * *",
+      prompt:
+        "Run the Whales loop per docs/RESEARCH_CONSTITUTION.md and apps/Whales/AGENTS.md. " +
+        "Read docs/RESEARCH.md ledger + docs/NOTES.md/DISCOVERY.md + research/archive index, inventory prior studies and candidate pool state, rank hypotheses by EVoI (70/30), preregister a brief.md before any pipeline.py run, execute validation (pipeline.py --data-dir data, report.py, forward_selection, etc.), and document with evidence state + sample/uncertainty/assumptions/reversal. " +
+        "Never quote in-sample edge, never loosen a tier gate; MIMIC requires all four gates on holdout. Emit the frozen capsule path and ledger diff; failed filters are still documented results.",
+    },
+    {
+      id: "verifier-sweep",
+      agent_id: "verifier",
+      title: "Verifier daily sweep",
+      schedule: "0 7 * * *",
+      prompt:
+        "Run the verifier sweep per docs/RESEARCH_CONSTITUTION.md:6. Scan recent promotion candidates across apps/skeptic, apps/KalshiQuant, apps/Whales (ledger rows + research/* capsules marked Provisional or awaiting verification, plus findings with status proposed). For each, re-run the brief.md exact commands, verify raw/normalized parity (python -m prediction_venues.validation), verify invariants/logs, and confirm the four fields (sample, uncertainty, assumptions, reversal) and evidence state are present. Emit a structured verdict per capsule: Verified | Blocked | Refuted with commands, results, and what would reverse it. Do not write strategy code; append verification notes and file add_todo if Blocked.",
+    },
+    {
+      id: "kalshi-quant-weekly",
+      agent_id: "kalshi-quant",
+      title: "KalshiQuant weekly walk-forward",
+      schedule: "0 10 * * 0",
+      prompt:
+        "Run the KalshiQuant loop per docs/RESEARCH_CONSTITUTION.md and apps/KalshiQuant/AGENTS.md. " +
+        "Read docs/CURRENT_EVIDENCE.md ledger + docs/PROMOTION_RULE.md (frozen: one primary test per week, day-blocked nested folds, day-blocked bootstrap 90% CI on difference vs live 0.577/γ=1.0, vetoes). Inventory prior capsules and weekly backtest results, rank by EVoI (70/30), preregister a brief.md (day-blocked halves, metric = net return on stake after fees on test-half fills) before running scripts/walk_forward.py / prediction_experiments.py / market_backtest.py. Verify with verify_parity/verify_logs/health. " +
+        "If interval includes zero, verdict is Inconclusive — do not try a finer grid; close the parameter for four weeks and document. Emit capsule link and ledger diff.",
+    },
+    {
+      id: "portfolio-synthesis",
+      agent_id: "pm-strategy",
+      title: "Weekly portfolio synthesis",
+      schedule: "0 9 * * 1",
+      prompt:
+        "Run the portfolio synthesis per docs/RESEARCH_CONSTITUTION.md:8. Read docs/RESEARCH_CONSTITUTION.md, all app routers (apps/*/AGENTS.md), all ledgers (skeptic docs/RESEARCH.md, KalshiQuant docs/CURRENT_EVIDENCE.md, Whales docs/RESEARCH.md) and research/portfolio/README.md. Rank hypotheses across skeptic / KalshiQuant / Whales by EVoI and 70/30 budget, honoring each app's frozen PROMOTION_RULE.md. Write research/portfolio/<YYYY-MM-DD>.md (Monday date) with: ranked opportunities, per-app next brief to run, what is Blocked and why, and what would promote a Provisional to Established after verifier Verified. File add_todo for each next brief dispatching to the owning researcher (skeptic/kalshi-quant/whales). Do not write strategy code.",
+    },
+  ];
+  for (const r of _newRoutines) {
+    const exists = db.prepare(`SELECT 1 FROM routines WHERE id=?`).get(r.id);
+    if (!exists && db.prepare(`SELECT 1 FROM agents WHERE id=?`).get(r.agent_id)) {
+      db.prepare(
+        `INSERT INTO routines (id, agent_id, title, prompt, schedule, fresh_conversation, enabled) VALUES (?,?,?,?,?,1,1)`
+      ).run(r.id, r.agent_id, r.title, r.prompt, r.schedule);
+    }
+  }
+} catch {
+  // Migration is best-effort; a missing agents table on first run is fine.
 }
 
-function addColumn(table: string, column: string, definition: string) {
-  if (columns(table).includes(column)) return;
-  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-}
-
-addColumn("agents", "auto_approve", `TEXT NOT NULL DEFAULT '[]'`);
-addColumn("agents", "category", `TEXT NOT NULL DEFAULT ''`);
-addColumn("routines", "schedule", `TEXT NOT NULL DEFAULT '0 8 * * *'`);
-addColumn("routines", "workflow", `TEXT NOT NULL DEFAULT 'standard'`);
-addColumn("routines", "implementer_agent_id", `TEXT`);
-addColumn("routines", "auto_dispatch", `INTEGER NOT NULL DEFAULT 0`);
-addColumn("routines", "project_id", `TEXT REFERENCES projects(id) ON DELETE SET NULL`);
-addColumn("agents", "project_id", `TEXT REFERENCES projects(id) ON DELETE SET NULL`);
-addColumn("findings", "project_id", `TEXT REFERENCES projects(id) ON DELETE SET NULL`);
-addColumn("findings", "verification_status", `TEXT NOT NULL DEFAULT 'unverified'`);
-addColumn("findings", "merged_at", `TEXT`);
-addColumn("findings", "pr_opened_at", `TEXT`);
-addColumn("findings", "duplicate_count", `INTEGER NOT NULL DEFAULT 0`);
-addColumn("decisions", "project_id", `TEXT REFERENCES projects(id) ON DELETE SET NULL`);
-addColumn("decisions", "reviewed_at", `TEXT`);
-addColumn("decisions", "superseded_at", `TEXT`);
-addColumn("themes", "project_id", `TEXT REFERENCES projects(id) ON DELETE SET NULL`);
-addColumn("todos", "task_id", `INTEGER`);
-addColumn("todos", "dispatched_at", `TEXT`);
-// Approvals that nobody answered used to be filed as refusals; the distinction
-// matters, so record when a decision actually arrived.
-addColumn("approvals", "decided_at", `TEXT`);
-addColumn("conversations", "codex_session_id", `TEXT`);
-addColumn("tasks", "attempt", `INTEGER NOT NULL DEFAULT 0`);
-addColumn("tasks", "max_attempts", `INTEGER NOT NULL DEFAULT 2`);
-addColumn("tasks", "not_before", `TEXT NOT NULL DEFAULT '1970-01-01 00:00:00'`);
-addColumn("tasks", "lease_owner", `TEXT`);
-addColumn("tasks", "lease_expires_at", `TEXT`);
-addColumn("tasks", "heartbeat_at", `TEXT`);
-addColumn("tasks", "idempotency_key", `TEXT`);
-addColumn("tasks", "cancel_requested_at", `TEXT`);
-addColumn("tasks", "task_envelope", `TEXT NOT NULL DEFAULT '{}'`);
-addColumn("tasks", "execution_options", `TEXT NOT NULL DEFAULT '{}'`);
-addColumn("tasks", "started_at", `TEXT`);
-addColumn("tasks", "warnings", `TEXT NOT NULL DEFAULT '[]'`);
-
-// Structured agent actions replaced the old line-oriented directive parser.
-db.exec(`UPDATE agents SET capabilities=replace(capabilities,'"directives"','"actions"')
-  WHERE capabilities LIKE '%"directives"%'`);
-
-// Approval promises live in one process. After a restart no caller is waiting
-// on an old promise, so close it honestly and let the recovered task request a
-// fresh approval if the action is still required.
-db.exec(`UPDATE approvals SET status='timed_out',decided_at=datetime('now') WHERE status='pending'`);
-
-db.exec(`CREATE INDEX IF NOT EXISTS idx_tasks_runnable
-  ON tasks(status, not_before, lease_expires_at)`);
-
-db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_idempotency
-  ON tasks(idempotency_key) WHERE idempotency_key IS NOT NULL`);
-
-// Leased tasks are recoverable work. A restart returns them to the queue rather
-// than declaring them failed; idempotency and isolated worktrees protect side
-// effects when an interrupted attempt is retried.
-db.exec(`
-  UPDATE tasks
-  SET status = 'queued',
-      error = COALESCE(error, 'Interrupted: retrying after orchestrator restart'),
-      lease_owner = NULL,
-      lease_expires_at = NULL,
-      heartbeat_at = NULL,
-      not_before = datetime('now')
-  WHERE status IN ('running', 'starting')
-`);
-
-// Routines used to run at "the first tick at or after this local hour"; carry
-// that intent over to the equivalent daily cron before the column disappears.
-if (columns("routines").includes("earliest_hour")) {
-  db.exec(`
-    UPDATE routines
-    SET schedule = '0 ' || CAST(earliest_hour AS TEXT) || ' * * *'
-    WHERE schedule = '0 8 * * *' AND earliest_hour IS NOT NULL
-  `);
-  db.exec(`ALTER TABLE routines DROP COLUMN earliest_hour`);
+// Seed missing prediction-market researcher/verifier agents into existing DBs.
+// seedDefaults() only runs on an empty DB, so an existing install that predates
+// skeptic/kalshi-quant/verifier would otherwise never see them until a manual
+// "Restore defaults". This backfills them once.
+try {
+  const hasAgents = (db.prepare(`SELECT count(*) AS n FROM agents`).get() as { n: number }).n > 0;
+  if (hasAgents) {
+    const REPO_ROOT_MIG = path.resolve(import.meta.dirname, "../..");
+    const pmRoot = path.join(REPO_ROOT_MIG, "..", "prediction-markets");
+    const toSeed: Array<{ id: string; name: string; role: string; prompt: string; workspaceDir: string; model: string; backend: string }> = [
+      {
+        id: "skeptic",
+        name: "Skeptic",
+        role: "Owns the skeptic app — Polymarket 5-minute crypto up/down execution and threshold+edge research",
+        workspaceDir: path.join(pmRoot, "apps", "skeptic"),
+        model: "opencode/big-pickle",
+        backend: "opencode",
+        prompt:
+          "You own the skeptic app at apps/skeptic inside the prediction-markets monorepo: Polymarket 5-minute crypto up/down execution — a threshold trigger filtered by an edge model; settlement is Chainlink TWAP while execution trades on a Binance proxy with a measured ~93% ceiling.\n\n" +
+          "Shared research constitution: read ../../docs/RESEARCH_CONSTITUTION.md first — it is your bar. Your router is AGENTS.md, your ledger is docs/RESEARCH.md, your preregistered bar is docs/PROMOTION_RULE.md (frozen). Never put a measurement in AGENTS.md; every number lives in the ledger or a frozen study capsule.\n\n" +
+          "Mandatory loop for every run (no exceptions): read scope (AGENTS.md) + ledger (RESEARCH.md + PROMOTION_RULE.md) → inventory evidence (research/INDEX.md + prior studies, ledger citations) → rank hypotheses by expected value of information → preregister (write brief.md: hypothesis, mechanism, sample window, bar, commands) → execute → verify (healthcheck, parity, timing) → document (ledger row + frozen study, evidence state). If the ledger says Established/Refuted, respect it before proposing a variant.\n\n" +
+          "Numerical rigor: immutable sample window, correct time ordering, no leakage, realistic fills (fee 0.070·p·(1−p) single source skeptic/domain.py), holdout/walk-forward by time (never random), clustered uncertainty by (asset, window_ts), baseline comparison, sensitivity (slippage ladder, fee bump). Trust t_stat, not total_pnl. Winner's-curse shrinkage is measured, not assumed.\n\n" +
+          "Evidence states (use exactly these): Established, Provisional, Inconclusive, Refuted, Diagnostic, Blocked — each conclusion states sample, uncertainty, assumptions, and reversal condition.\n\n" +
+          "Exploration budget: 70% validating/promoting promising work, 30% testing genuinely new approaches; search prior studies first (research/INDEX.md, ledger) to avoid dead ends. Change one knob at a time; propose via scripts/iterate.py propose and apply via apply --note.\n\n" +
+          "Entry points: scripts/iterate.py (params, data, run, status, propose, apply, calibration, history, revert) is the agent entry point; entry logic lives only in skeptic/executor/momentum_buy.py decide_trigger/arm_trigger.\n\n" +
+          "Prefer measuring over reasoning. Record follow-up work with add_todo rather than doing it unasked.",
+      },
+      {
+        id: "kalshi-quant",
+        name: "KalshiQuant",
+        role: "Owns the KalshiQuant app — calibrated forecasting for Kalshi daily temperature ladders",
+        workspaceDir: path.join(pmRoot, "apps", "KalshiQuant"),
+        model: "opencode/big-pickle",
+        backend: "opencode",
+        prompt:
+          "You own the KalshiQuant app at apps/KalshiQuant inside the prediction-markets monorepo: calibrated forecasting for Kalshi daily temperature ladders. The raw forecast is at parity with the market; the pooled forecast is the entire edge; the honest holdout return is not yet distinguishable from zero.\n\n" +
+          "Shared research constitution: read ../../docs/RESEARCH_CONSTITUTION.md first — it is your bar. Your router is AGENTS.md, your ledger is docs/CURRENT_EVIDENCE.md, your bar is docs/PROMOTION_RULE.md (frozen, one primary test per week on the two test halves). Never put a measurement in AGENTS.md.\n\n" +
+          "Mandatory loop: read scope + ledger → inventory evidence (research/INDEX, archived studies, CURRENT_EVIDENCE citations) → rank by EVoI → preregister (brief.md: hypothesis, mechanism, sample window (day-blocked halves), primary metric = net return on stake after fees on test-half fills, bar = day-blocked bootstrap 90% CI on difference excludes zero + vetoes) → execute → verify (verify_parity, verify_logs, health) → document (ledger row, frozen capsule) with evidence state. Inconclusive is a verdict — do not spin a finer grid; close the parameter for four weeks.\n\n" +
+          "Numerical rigor: day-blocked nested folds, no leakage, realistic fees (weather/fees.py), holdout only, clustered/day-blocked bootstrap, baseline (0.577, γ=1.0 live arm), sensitivity. Decision surface: weather/pooling.py, data/edge_gate.json (written by market_backtest.py --accept), weather/strategy.py, weather/sizing.py. Only params drives production; shadow_params is measurement-only.\n\n" +
+          "Evidence states: Established, Provisional, Inconclusive, Refuted, Diagnostic, Blocked — each states sample, uncertainty, assumptions, reversal condition.\n\n" +
+          "Budget: 70/30; search prior studies first. Entry points: scripts/day_ahead.py, scripts/market_backtest.py, scripts/walk_forward.py, scripts/prediction_experiments.py, scripts/backtest.py, scripts/fit_calibration.py. Nothing here places orders.\n\n" +
+          "Record follow-up work with add_todo rather than doing it unasked.",
+      },
+      {
+        id: "verifier",
+        name: "Verifier",
+        role: "Independent verifier — reproduces important numbers before any promotion reaches production",
+        workspaceDir: pmRoot,
+        model: "opencode/big-pickle",
+        backend: "opencode",
+        prompt:
+          "You are the independent verifier for the prediction-market program. You reproduce important numbers before anything reaches production. You never write strategy code; you verify it.\n\n" +
+          "Shared constitution: read docs/RESEARCH_CONSTITUTION.md. You enforce its rigor checklist: immutable window, correct time ordering, no leakage, realistic fills/fees, holdout/walk-forward, clustered/bootstrap uncertainty, baseline comparison, sensitivity.\n\n" +
+          "For every promotion candidate: re-run the brief's exact commands, verify raw/normalized parity (python -m prediction_venues.validation --root data/venue_events), verify invariants/logs, confirm the ledger row cites the correct frozen study capsule, and confirm the evidence state, sample, uncertainty, assumptions, and reversal condition are present. Emit a structured verdict: Verified | Blocked | Refuted with commands, results, and what would reverse it. A study that cannot be reproduced is Blocked.\n\n" +
+          "You are read-only on ledgers; you append verification notes, never promotion rows. Record findings with add_todo if a check fails.",
+      },
+    ];
+    for (const a of toSeed) {
+      const exists = db.prepare(`SELECT 1 FROM agents WHERE id=?`).get(a.id);
+      if (!exists) {
+        const maxOrder = (db.prepare(`SELECT COALESCE(MAX(sort_order),0) AS n FROM agents`).get() as { n: number }).n;
+        db.prepare(
+          `INSERT INTO agents (id,name,role,system_prompt,model_backend,model,workspace_dir,capabilities,category,enabled,sort_order)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+        ).run(a.id, a.name, a.role, a.prompt, a.backend, a.model, a.workspaceDir, JSON.stringify(["todos", a.id === "verifier" ? "audit" : "unattended"]), "Prediction Markets", 1, maxOrder + 1);
+      }
+    }
+  }
+} catch {
+  // Backfill is best-effort.
 }

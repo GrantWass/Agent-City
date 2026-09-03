@@ -14,7 +14,7 @@ import {
   type AgentMessage,
   type Conversation,
   type DurableTask,
-} from "./api";
+} from "../api";
 
 interface Props {
   agent: Agent | null;
@@ -82,7 +82,7 @@ export function ConversationView({ agent, wsEpoch, onEvent }: Props) {
       if ((event.type === "tasks" || event.type === "trace") && activeTask &&
           (event.type !== "trace" || event.taskId === activeTask.id)) {
         fetchTask(activeTask.id).then((task) => {
-          setActiveTask(["done", "error", "cancelled"].includes(task.status) ? null : task);
+          setActiveTask(["done", "error", "cancelled", "blocked", "needs_input"].includes(task.status) ? null : task);
         }).catch(() => setActiveTask(null));
       }
     });

@@ -7,31 +7,18 @@ import {
   type ChatMessage,
   type ChatResult,
 } from "./backends/index.js";
+import type { ToolSpec } from "./backends/types.js";
 import { emitEvent } from "./events.js";
 import { isDestructive, requestApproval } from "./approvals.js";
 import {
   getA2AConversationId,
   getActiveConversationId,
-  getClaudeSessionId,
-  getCodexSessionId,
   maybeSetTitle,
   searchHistory,
-  setClaudeSessionId,
-  setCodexSessionId,
+  searchAllHistory,
 } from "./conversations.js";
-import { runClaudeCode } from "./backends/claude-code.js";
-import { runCodexCli } from "./backends/codex-cli.js";
-import {
-  describeResult,
-  finishWorktree,
-  openWorktree,
-  removeWorktree,
-  validateWorktree,
-  type WorktreeHandle,
-} from "./worktree.js";
 import { callTool, disconnectServer, listTools, nodeServer } from "./mcp.js";
 import {
-  agentServers,
   agentWorkspace,
   chatServers,
   getAgent,
@@ -41,15 +28,18 @@ import {
   updateAgent,
   MCP_SERVERS_DIR,
   type AgentDef,
+  type Capability,
 } from "./roster.js";
+import { listModels, resolveModelChoice } from "./models.js";
 import {
+  addTodo,
   callTodoTool,
   completeDispatchedTodo,
   failDispatchedTodo,
   setTodoDispatcher,
   TODO_OWNER_TOOLS,
-  TODO_TOOL_NAMES,
   TODO_WRITE_TOOLS,
+  type DispatchOptions,
   type Todo,
 } from "./todos.js";
 import {
@@ -57,22 +47,28 @@ import {
   estimateTokens,
   getModelConfig,
 } from "./tokenizer.js";
-import { notify } from "./notify.js";
 import { recordUsage } from "./usage.js";
 import { queryActivity, type ActivityScope } from "./activity.js";
+import { openPrSummary, livePrStatus } from "./github.js";
 import {
-  executionResultSchema,
   type ExecutionResult,
 } from "./contracts.js";
 import { traceTask } from "./traces.js";
-import { buildContext, capToolResult, MAX_TOOL_ROUNDS, pruneToolResults } from "./context.js";
-export { capToolResult, pruneToolResults } from "./context.js";
+import { buildContext, capToolResult, MAX_TOOL_ROUNDS, pruneToolResults } from "./agent-runtime/context.js";
+import { canFallbackToLocal, isFallbackWorthy, isNetworkError } from "./agent-runtime/errors.js";
+import { parseExecutionResultDetailed } from "./agent-runtime/results.js";
+import { safeProgressText } from "./agent-runtime/progress.js";
+import { FALLBACK_MODEL, isCliBackend, runCliTask } from "./agent-runtime/cli-task.js";
+export { capToolResult, pruneToolResults } from "./agent-runtime/context.js";
+export { canFallbackToLocal, isFallbackWorthy, isNetworkError, isRetryableTaskError } from "./agent-runtime/errors.js";
+export { parseExecutionResult, parseExecutionResultDetailed } from "./agent-runtime/results.js";
 import {
   setTaskExecutor,
+  registerTaskEffect,
   submitTask,
   type ExecutionOptions,
 } from "./jobs.js";
-export { cancelTask, getTask, listTasks, startTaskWorker, submitTask } from "./jobs.js";
+export { cancelTask, getTask, listTasks, retryTask, startTaskWorker, submitTask } from "./jobs.js";
 
 fs.mkdirSync(MCP_SERVERS_DIR, { recursive: true });
 
@@ -99,7 +95,8 @@ function logMessage(
   agentId: string,
   conversationId: number,
   role: "user" | "assistant",
-  content: string
+  content: string,
+  taskId?: number
 ) {
   const result = db
     .prepare(
@@ -109,12 +106,13 @@ function logMessage(
   db.prepare(
     `INSERT INTO messages_fts (content, agent_id, conversation_id, message_id) VALUES (?, ?, ?, ?)`
   ).run(content, agentId, conversationId, Number(result.lastInsertRowid));
-  emitEvent({ type: "message", agentId, conversationId, role, content });
+  emitEvent({ type: "message", agentId, conversationId, role, content, taskId });
 }
 
-/** Ranks recall hits: failures and decisions should resurface before small talk. */
+/** Ranks recall hits: failures, decisions, and reflections should resurface before small talk. */
 function messageImportance(content: string, role: string): number {
   if (content.includes("Error:") || content.includes("failed")) return 4;
+  if (content.startsWith("[Reflection]")) return 4;
   if (content.includes("decided") || content.includes("decision")) return 3;
   if (role === "assistant" && content.length > 200) return 2;
   return 1;
@@ -122,9 +120,11 @@ function messageImportance(content: string, role: string): number {
 
 /**
  * Destructive tools pause for the user unless this agent has been told to trust
- * that specific tool. Exported so the rule is testable on its own.
+ * that specific tool, or has the `unattended` capability (which implies worktree
+ * isolation). Exported so the rule is testable on its own.
  */
-export function needsApproval(agent: Pick<AgentDef, "autoApprove">, toolName: string): boolean {
+export function needsApproval(agent: Pick<AgentDef, "autoApprove" | "capabilities">, toolName: string): boolean {
+  if (agent.capabilities.includes("unattended")) return false;
   return isDestructive(toolName) && !agent.autoApprove.includes(toolName);
 }
 
@@ -138,27 +138,6 @@ function approvalReason(toolName: string, args: Record<string, unknown>): string
 }
 
 // Local fallback when a cloud backend (DeepSeek, Claude Code) is unreachable.
-const FALLBACK_MODEL = "qwen3:8b";
-
-export function isNetworkError(err: unknown): boolean {
-  const msg = String((err as Error)?.message ?? err);
-  return /fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EAI_AGAIN|network|timed out|socket hang up/i.test(
-    msg
-  );
-}
-
-// A cloud backend that can't even authenticate (e.g. DEEPSEEK_API_KEY never set)
-// should degrade to the local model the same way a network drop does, instead of
-// hard-erroring the task.
-export function isFallbackWorthy(err: unknown): boolean {
-  const msg = String((err as Error)?.message ?? err);
-  return isNetworkError(err) || /API_KEY is not set/i.test(msg);
-}
-
-export function isRetryableTaskError(err: unknown): boolean {
-  const message = String((err as Error)?.message ?? err);
-  return isNetworkError(err) || /rate.?limit|quota|temporar|provider.*busy|overloaded/i.test(message);
-}
 
 /** Short human-readable snippet of a tool call's arguments, for the activity log. */
 function summarizeArgs(args: Record<string, unknown>): string {
@@ -186,10 +165,29 @@ function askAgentTool(selfId: string) {
       properties: {
         agentId: { type: "string", enum: others.map((a) => a.id), description: "Target agent id" },
         message: { type: "string", description: "The message to send" },
+        model: {
+          type: "string",
+          description:
+            "Optional model id for this reply only, as a '<backend>::<model>' id from " +
+            "list_models. Omit to use the target agent's configured model.",
+        },
       },
       required: ["agentId", "message"],
     },
   };
+}
+
+const LIST_MODELS_TOOL = {
+  name: "list_models",
+  description:
+    "List the models available for ask_agent's or assign_todo's optional model " +
+    "override. Each id is '<backend>::<model>'; pass it verbatim.",
+  parameters: { type: "object", properties: {} },
+};
+
+async function listModelsSummary(): Promise<string> {
+  const choices = await listModels();
+  return choices.map((c) => `${c.id} — ${c.label}${c.detail ? ` (${c.detail})` : ""}`).join("\n");
 }
 
 const RECALL_TOOL = {
@@ -199,27 +197,67 @@ const RECALL_TOOL = {
     "about something you don't see in the current conversation, before saying you don't know.",
   parameters: {
     type: "object",
-    properties: { query: { type: "string", description: "Keywords to search for" } },
+    properties: {
+      query: { type: "string", description: "Keywords to search for" },
+      includeCurrent: {
+        type: "boolean",
+        description:
+          "Also search the current conversation, not just older ones. Use true to " +
+            "recover what you said earlier in this same thread once it has been summarized.",
+      },
+    },
     required: ["query"],
   },
 };
 
-function recallHistory(agentId: string, query: string, currentConversationId: number): string {
-  const results = searchHistory(agentId, query, currentConversationId);
+function recallHistory(
+  agentId: string,
+  query: string,
+  currentConversationId: number,
+  includeCurrent = false
+): string {
+  const results = searchHistory(agentId, query, currentConversationId, includeCurrent);
   if (!results.length) return "No matches found in your past conversations.";
   return results
     .map((r) => `[${r.created_at} · "${r.title}"] ${r.role}: ${r.content}`)
     .join("\n---\n");
 }
 
+const RECALL_ALL_TOOL = {
+  name: "recall_all",
+  description:
+    "Search every past conversation across all agents for relevant information. " +
+    "Use this when asked whether anyone has dealt with a topic, before claiming " +
+    "no one knows. Results are tagged with the agent who said them.",
+  parameters: {
+    type: "object",
+    properties: {
+      query: { type: "string", description: "Keywords to search for" },
+    },
+    required: ["query"],
+  },
+};
+
+function recallAll(query: string): string {
+  const results = searchAllHistory(query);
+  if (!results.length) return "No matches found in any agent's conversations.";
+  return results
+    .map((r) => `[${r.created_at} · ${r.agent_id}: "${r.title}"] ${r.role}: ${r.content}`)
+    .join("\n---\n");
+}
+
 const MAX_CALL_CHAIN = 3;
-const ASK_TIMEOUT_MS = 3 * 60 * 1000;
+// Keep the caller waiting long enough to receive the real result, but don't
+// lock the orchestrator for nearly an hour on a slow agent. The ask is a
+// durable task, so a timeout leaves a task id the caller can follow up on.
+const ASK_TIMEOUT_MS = 15 * 60 * 1000;
 
 async function askAgent(
   fromId: string,
   toId: string,
   message: string,
-  callChain: string[]
+  callChain: string[],
+  model?: string
 ): Promise<string> {
   const fromAgent = getAgent(fromId);
   const toAgent = getAgent(toId);
@@ -233,25 +271,47 @@ async function askAgent(
   }
 
   emitEvent({ type: "interaction", fromId, toId });
-  try {
-    // The timeout also breaks the mutual-wait case (A asks B while B asks A)
-    // that the chain check can't see across separate task chains.
-    const reply = await Promise.race([
-      // The target answers in its side-channel, never in whatever conversation
-      // it (or the user) currently has open.
-      runTask(
+  // The target answers in its side-channel, never in whatever conversation it
+  // (or the user) currently has open.
+  let taskId: number | null = null;
+  const reply = new Promise<{ ok: true; value: string } | { ok: false; error: Error }>((resolve) => {
+    try {
+      taskId = submitTask(
         toId,
         `[Agent-to-agent] ${fromAgent?.name ?? fromId} says to you: ${message}`,
-        [...callChain, fromId],
-        getA2AConversationId(toId)
-      ),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("timed out waiting for reply")), ASK_TIMEOUT_MS)
+        {
+          conversationId: getA2AConversationId(toId),
+          model,
+          callChain: [...callChain, fromId],
+          onDone: (value) => resolve({ ok: true, value }),
+          onError: (error) => resolve({ ok: false, error }),
+        }
+      );
+    } catch (error) {
+      resolve({ ok: false, error: error as Error });
+    }
+  });
+  try {
+    // The timeout also breaks the mutual-wait case (A asks B while B asks A)
+    // that the chain check can't see across separate task chains. On timeout
+    // the ask keeps running in the background — this is NOT a denial.
+    const outcome = await Promise.race([
+      reply,
+      new Promise<{ ok: false; error: Error }>((_, reject) =>
+        setTimeout(
+          () => reject(new Error("timed out waiting for reply")),
+          ASK_TIMEOUT_MS
+        )
       ),
     ]);
-    return `${toAgent.name} replied: ${reply}`;
+    return outcome.ok ? `${toAgent.name} replied: ${outcome.value}` : `Error: ${toAgent.name} failed to respond: ${outcome.error.message}`;
   } catch (err) {
-    return `Error: ${toAgent.name} failed to respond: ${(err as Error).message}`;
+    return (
+      `Error: ${toAgent.name} did not reply within ${ASK_TIMEOUT_MS / 60_000} minutes, but the ask ` +
+      `continues in the background as ${taskId !== null ? `task #${taskId}` : "a queued task"} ` +
+      `(${toAgent.modelBackend}::${toAgent.model}). Check list_task_results (agentId=${toId}) ` +
+      `or activity_query (scope=tasks) for the outcome before retrying the same ask.`
+    );
   }
 }
 
@@ -349,32 +409,6 @@ const STRUCTURED_RESULT_PREAMBLE =
   "{type:'todo',text,notes?} or {type:'register_tool',filename,agentId}. " +
   "Use an empty array when no action is needed.";
 
-export function parseExecutionResult(result: string): ExecutionResult | null {
-  return parseExecutionResultDetailed(result).value;
-}
-
-export function parseExecutionResultDetailed(result: string): {
-  value: ExecutionResult | null;
-  warning: string | null;
-} {
-  const marked = result.match(/```agent-result\s*([\s\S]*?)```/i)?.[1];
-  if (!marked) {
-    return {
-      value: null,
-      warning: /```agent-result/i.test(result)
-        ? "The agent-result block is incomplete or missing its closing fence."
-        : null,
-    };
-  }
-  try {
-    const parsed = executionResultSchema.safeParse(JSON.parse(marked));
-    if (parsed.success) return { value: parsed.data, warning: null };
-    return { value: null, warning: `Invalid agent-result: ${parsed.error.issues[0]?.message}` };
-  } catch (error) {
-    return { value: null, warning: `Invalid agent-result JSON: ${(error as Error).message}` };
-  }
-}
-
 function recordTaskWarning(taskId: number | undefined, agentId: string, warning: string) {
   if (!taskId) return;
   const row = db.prepare(`SELECT warnings FROM tasks WHERE id=?`).get(taskId) as
@@ -393,12 +427,15 @@ async function applyStructuredActions(
   agentId: string,
   taskId?: number
 ): Promise<string> {
-  const { addTodo } = await import("./todos.js");
   const outcomes: string[] = [];
   const parsed = parseExecutionResultDetailed(result);
   if (parsed.warning) recordTaskWarning(taskId, agentId, parsed.warning);
   const structured = parsed.value;
   if (!structured) return result;
+  if (taskId && structured.status !== "completed") {
+    db.prepare(`UPDATE tasks SET status=? WHERE id=? AND status='running'`).run(structured.status, taskId);
+    traceTask(taskId, agentId, structured.status, { summary: structured.summary.slice(0, 500) });
+  }
   const registrations = structured.proposedActions
     .filter((action): action is Extract<ExecutionResult["proposedActions"][number], { type: "register_tool" }> => action.type === "register_tool")
     .map(({ filename, agentId: targetId }) => ({ filename, agentId: targetId }));
@@ -463,9 +500,15 @@ setTaskExecutor(runTask);
  * assignment sets a label and the work only starts when a human retypes it.
  * Runs in the agent's side-channel so background work never lands mid-thread.
  */
-function dispatchTodo(todo: Todo): number | null {
+function dispatchTodo(todo: Todo, opts?: DispatchOptions): number | null {
   const agent = getAgent(todo.assigned_agent_id ?? "");
-  if (!agent?.enabled) return null;
+  if (!agent) {
+    // Unknown agent — clear the zombie assignment so the item doesn't stay
+    // permanently stuck open with an assignment that will never dispatch.
+    db.prepare(`UPDATE todos SET assigned_agent_id = NULL WHERE id = ?`).run(todo.id);
+    return null;
+  }
+  if (!agent.enabled) return null;
   // An item an agent assigned to itself is a note, not a work order. Dispatching
   // those would let a running task queue its own successor without end.
   if (todo.created_by === agent.id) return null;
@@ -474,8 +517,8 @@ function dispatchTodo(todo: Todo): number | null {
   try {
     return submitTask(agent.id, text, {
       conversationId: getA2AConversationId(agent.id),
-      onDone: (result) => completeDispatchedTodo(todo.id, result),
-      onError: (err) => failDispatchedTodo(todo.id, err.message),
+      model: opts?.model,
+      effects: [{ kind: "todo", payload: { todoId: todo.id } }],
     });
   } catch {
     return null;
@@ -483,20 +526,22 @@ function dispatchTodo(todo: Todo): number | null {
 }
 
 setTodoDispatcher(dispatchTodo);
+registerTaskEffect("todo", (payload, task) => {
+  const id = Number(payload.todoId);
+  if (task.task_status === "done") completeDispatchedTodo(id, String(task.result ?? "Completed"));
+  else failDispatchedTodo(id, String(task.task_error ?? `Task ${task.task_status}`));
+});
 
-/** The built-in tools an agent gets on top of its MCP servers, per its capabilities. */
-function builtinTools(agent: AgentDef) {
-  const tools = [askAgentTool(agent.id), RECALL_TOOL].filter(Boolean) as {
-    name: string;
-    description: string;
-    parameters: Record<string, unknown>;
-  }[];
-  // Recording work is open to any agent; acting on the list is the owner's job.
-  if (hasCapability(agent, "todos")) tools.push(...TODO_WRITE_TOOLS);
-  if (hasCapability(agent, "todos-owner")) tools.push(...TODO_OWNER_TOOLS);
-  if (hasCapability(agent, "todos-owner")) tools.push(ACTIVITY_LOG_TOOL);
-  if (hasCapability(agent, "toolsmith")) tools.push(...TOOLSMITH_TOOLS);
-  return tools;
+/**
+ * A one-call model override. A "<backend>::<model>" id also moves the backend,
+ * so asking a CLI agent to run on deepseek-4-flash actually runs deepseek; a bare
+ * model id keeps the configured backend and only swaps the model.
+ */
+function overrideModel(agent: AgentDef, modelId: string): AgentDef {
+  const choice = resolveModelChoice(modelId);
+  return choice
+    ? { ...agent, modelBackend: choice.backend, model: choice.model }
+    : { ...agent, model: modelId };
 }
 
 const ACTIVITY_LOG_TOOL = {
@@ -535,6 +580,395 @@ function activityLog(args: Record<string, unknown>): string {
   }
 }
 
+const TODO_WRITE_TOOL_NAMES = TODO_WRITE_TOOLS.map((t) => t.name);
+const TODO_OWNER_TOOL_NAMES = TODO_OWNER_TOOLS.map((t) => t.name);
+
+const LIST_OPEN_PRS_TOOL = {
+  name: "list_open_prs",
+  description:
+    "List open pull requests across the configured GitHub repositories with draft flag, review " +
+    "status, branch, and URL in one call. Reflects the last sync (refreshed every few minutes); " +
+    "pass repo as owner/name to narrow to one repository.",
+  parameters: {
+    type: "object",
+    properties: {
+      repo: { type: "string", description: 'Optional GitHub repository as "owner/name"' },
+      limit: { type: "number", description: "Maximum PRs to return, 1-100 (default 25)" },
+    },
+  },
+};
+
+const PR_STATUS_TOOL = {
+  name: "pr_status",
+  description:
+    "Live pull-request state fetched from GitHub right now — state, mergeability, mergedAt, " +
+    "review decision, and per-check results — for one PR. Use this to VERIFY whether a PR is " +
+    "actually merged, closed, or checks-passing instead of trusting the last polled sync that " +
+    "list_open_prs reflects.",
+  parameters: {
+    type: "object",
+    properties: {
+      repo: { type: "string", description: 'GitHub repository as "owner/name"' },
+      number: { type: "number", description: "Pull request number" },
+    },
+    required: ["repo", "number"],
+  },
+};
+
+// ---- Audit tools for social-engineer (todo #29) --------------------------------
+// Five names the audit workflow expects, gated by the 'audit' capability.
+const LIST_AGENT_PROMPTS_TOOL = {
+  name: "list_agent_prompts",
+  description: "List all agents with their id, name, role and system prompt. Use this to audit prompts.",
+  parameters: { type: "object", properties: {}, required: [] as string[] },
+};
+
+const ACTIVITY_QUERY_TOOL = {
+  name: "activity_query",
+  description: "Query recent operational activity (tasks, workflows, routines, findings, incidents, usage, github). Alias of activity_log with the name the audit workflow expects.",
+  parameters: {
+    type: "object",
+    properties: {
+      scope: { type: "string", enum: ["tasks", "workflows", "workflow_steps", "routines", "findings", "incidents", "usage", "github"], description: "Type of activity to inspect" },
+      agentId: { type: "string", description: "Optional exact agent id" },
+      projectId: { type: "string", description: "Optional exact project id" },
+      start: { type: "string", description: "Optional ISO start date/time" },
+      end: { type: "string", description: "Optional ISO end date/time" },
+      failuresOnly: { type: "boolean", description: "Return only failed/error records" },
+      workflowRunId: { type: "number", description: "For workflows, steps, or routines, restrict to one workflow run" },
+      limit: { type: "number", description: "Maximum records, from 1 to 100" },
+    },
+    required: ["scope"],
+  },
+};
+
+const LIST_TASK_RESULTS_TOOL = {
+  name: "list_task_results",
+  description: "List recent task execution results across agents, with status, result and error. Filter by agentId, status, or failuresOnly.",
+  parameters: {
+    type: "object",
+    properties: {
+      agentId: { type: "string", description: "Optional filter by agent id" },
+      status: { type: "string", enum: ["queued", "running", "done", "error", "cancelled"], description: "Optional status filter" },
+      failuresOnly: { type: "boolean", description: "If true, only error/cancelled tasks" },
+      limit: { type: "number", description: "Maximum results, 1-50 (default 20)" },
+    },
+    required: [] as string[],
+  },
+};
+
+const LIST_CONVERSATION_MESSAGES_TOOL = {
+  name: "list_conversation_messages",
+  description: "Read messages from an agent's conversation. Provide either conversationId, or agentId to read its active conversation.",
+  parameters: {
+    type: "object",
+    properties: {
+      agentId: { type: "string", description: "Agent id whose conversation to read" },
+      conversationId: { type: "number", description: "Specific conversation id (overrides agentId)" },
+      limit: { type: "number", description: "Maximum messages to return, 1-100 (default 30)" },
+    },
+    required: [] as string[],
+  },
+};
+
+const UPDATE_AGENT_PROMPT_TOOL = {
+  name: "update_agent_prompt",
+  description: "Update an agent's system prompt and/or role. Only edits prompt/role — use for targeted prompt improvements.",
+  parameters: {
+    type: "object",
+    properties: {
+      agentId: { type: "string", description: "Agent id to update" },
+      systemPrompt: { type: "string", description: "New system prompt (omit to leave unchanged)" },
+      role: { type: "string", description: "New role (omit to leave unchanged)" },
+    },
+    required: ["agentId"],
+  },
+};
+
+function listAgentPrompts(): string {
+  const agents = listAgents(true);
+  return JSON.stringify(agents.map((a) => ({ id: a.id, name: a.name, role: a.role, systemPrompt: a.systemPrompt, modelBackend: a.modelBackend, model: a.model, capabilities: a.capabilities })), null, 2);
+}
+
+function listTaskResults(args: Record<string, unknown>): string {
+  const limit = Math.max(1, Math.min(50, Math.round(Number(args.limit) || 20)));
+  const clauses: string[] = [];
+  const values: unknown[] = [];
+  if (typeof args.agentId === "string" && args.agentId.trim()) { clauses.push("agent_id = ?"); values.push(args.agentId.trim()); }
+  if (typeof args.status === "string" && args.status.trim()) { clauses.push("status = ?"); values.push(args.status.trim()); }
+  if (args.failuresOnly === true) clauses.push("status IN ('error','cancelled')");
+  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  const rows = db.prepare(`SELECT id, agent_id, status, substr(text,1,400) AS text, substr(COALESCE(result,''),1,800) AS result, substr(COALESCE(error,''),1,800) AS error, created_at, finished_at FROM tasks ${where} ORDER BY id DESC LIMIT ?`).all(...values, limit) as Record<string, unknown>[];
+  return JSON.stringify({ count: rows.length, records: rows }, null, 2);
+}
+
+function listConversationMessages(args: Record<string, unknown>): string {
+  let conversationId: number | undefined;
+  if (typeof args.conversationId === "number" && Number.isFinite(args.conversationId)) conversationId = Number(args.conversationId);
+  else if (typeof args.agentId === "string" && args.agentId.trim()) {
+    const row = db.prepare(`SELECT active_conversation_id FROM agents WHERE id = ?`).get(args.agentId.trim()) as { active_conversation_id: number | null } | undefined;
+    conversationId = row?.active_conversation_id ?? undefined;
+    if (!conversationId) {
+      const conv = db.prepare(`SELECT id FROM conversations WHERE agent_id = ? ORDER BY id DESC LIMIT 1`).get(args.agentId.trim()) as { id: number } | undefined;
+      conversationId = conv?.id;
+    }
+  }
+  if (!conversationId) return "Error: provide agentId or conversationId and ensure the agent has a conversation.";
+  const limit = Math.max(1, Math.min(100, Math.round(Number(args.limit) || 30)));
+  const rows = db.prepare(`SELECT role, substr(content,1,2000) AS content, created_at FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?`).all(conversationId, limit) as Record<string, unknown>[];
+  rows.reverse();
+  return JSON.stringify({ conversationId, count: rows.length, messages: rows }, null, 2);
+}
+
+function updateAgentPrompt(args: Record<string, unknown>): string {
+  const agentId = typeof args.agentId === "string" ? args.agentId.trim() : "";
+  if (!agentId) return "Error: agentId is required.";
+  const patch: Record<string, unknown> = {};
+  if (typeof args.systemPrompt === "string") patch.systemPrompt = args.systemPrompt;
+  if (typeof args.role === "string") patch.role = args.role;
+  if (!Object.keys(patch).length) return "Error: provide systemPrompt or role to update.";
+  const updated = updateAgent(agentId, patch);
+  if (!updated) return `Error: no such agent '${agentId}'.`;
+  return `Updated ${agentId}: role="${updated.role.slice(0, 120)}" prompt ${updated.systemPrompt.length} chars.`;
+}
+
+const AGENT_HEALTH_TOOL = {
+  name: "agent_health",
+  description:
+    "Health of the agent fleet from the durable task and usage records: each agent's backend " +
+    "and model, recent task outcomes, quota/limit error messages, and 24h spend. Check this " +
+    "before dispatching so you don't burn time on an agent that is out of usage, erroring, or " +
+    "disabled. Pass agentId to zoom into one agent.",
+  parameters: {
+    type: "object",
+    properties: {
+      agentId: { type: "string", description: "Optional agent id; omit to list the whole fleet" },
+      limit: { type: "number", description: "Maximum agents to return, 1-25 (default 10)" },
+    },
+  },
+};
+
+export function agentHealthView(args: Record<string, unknown>): string {
+  const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
+  const limit = Math.max(1, Math.min(25, Math.round(Number(args.limit) || 10)));
+  const agents = listAgents(true).filter((a) => !agentId || a.id === agentId).slice(0, limit);
+  if (!agents.length) return "No agents matched.";
+  const lines: string[] = [];
+  for (const agent of agents) {
+    const flags = agent.enabled ? [] : ["DISABLED"];
+    const last = db
+      .prepare(
+        `SELECT id, status, substr(COALESCE(error,''),1,260) AS error, created_at, finished_at
+         FROM tasks WHERE agent_id = ? ORDER BY id DESC LIMIT 1`
+      )
+      .get(agent.id) as
+      | { id: number; status: string; error: string; created_at: string; finished_at: string | null }
+      | undefined;
+    const byStatus = db
+      .prepare(
+        `SELECT status, count(*) AS n FROM tasks
+         WHERE agent_id = ? AND created_at >= datetime('now','-24 hours') GROUP BY status`
+      )
+      .all(agent.id) as { status: string; n: number }[];
+    const usage = db
+      .prepare(
+        `SELECT COALESCE(SUM(cost_usd),0) AS cost, count(*) AS calls FROM usage_events
+         WHERE agent_id = ? AND created_at >= datetime('now','-24 hours')`
+      )
+      .get(agent.id) as { cost: number; calls: number };
+    // The last error often carries the real reason an agent went quiet; surface
+    // it when it names a limit/quota so dispatch decisions are data-driven.
+    const lastError = last && last.status !== "done" && last.error ? last.error : "";
+    const flag =
+      lastError &&
+      /limit|quota|not supported|insufficient|usage|budget|rate/i.test(lastError)
+        ? ` ⚠ ${lastError}`
+        : last && last.status !== "done"
+          ? ` (${last.status}: ${lastError || "no detail"})`
+          : "";
+    lines.push(
+      [
+        `${agent.id} (${agent.name}) [${agent.modelBackend}::${agent.model}]`,
+        flags.length ? flags.join(",") : "",
+      ]
+        .filter(Boolean)
+        .join(" ")
+    );
+    lines.push(
+      `  ${usage.calls} calls, $${usage.cost.toFixed(2)} in 24h · ` +
+        (byStatus.map((s) => `${s.status} ${s.n}`).join(", ") || "no tasks in 24h") +
+        (last
+          ? ` · last task #${last.id} ${last.status}${last.finished_at ? ` at ${last.finished_at.slice(0, 16)}` : ""}`
+          : " · never ran")
+    );
+    if (flag) lines.push(`  ${flag}`);
+  }
+  return lines.join("\n");
+}
+
+
+/** The built-in tools an agent gets on top of its MCP servers, per its capabilities.
+ * Each entry owns its spec contribution AND its execution, so adding a builtin
+ * never means touching the dispatch chain in the tool loop. */
+interface BuiltinEntry {
+  names: string[];
+  capability?: Capability;
+  specs: ToolSpec[];
+  run: (
+    name: string,
+    args: Record<string, unknown>,
+    ctx: { agentId: string; conversationId: number; callChain: string[] }
+  ) => string | Promise<string>;
+}
+
+const BUILTIN_ENTRIES: BuiltinEntry[] = [
+  {
+    names: ["ask_agent"],
+    // askAgentTool is per-agent (the description lists who is calling), so its
+    // spec is attached at builtinTools() time rather than here.
+    specs: [],
+    run: async (_name, args, ctx) => {
+      setAgentStatus(ctx.agentId, "waiting");
+      const reply = await askAgent(
+        ctx.agentId,
+        String(args.agentId),
+        String(args.message),
+        ctx.callChain,
+        typeof args.model === "string" && args.model.trim() ? args.model.trim() : undefined
+      );
+      setAgentStatus(ctx.agentId, "working");
+      return reply;
+    },
+  },
+  {
+    names: ["recall_history"],
+    specs: [RECALL_TOOL],
+    run: (_name, args, ctx) =>
+      recallHistory(
+        ctx.agentId,
+        String(args.query),
+        ctx.conversationId,
+        args.includeCurrent === true
+      ),
+  },
+  {
+    names: ["recall_all"],
+    specs: [RECALL_ALL_TOOL],
+    run: (_name, args, ctx) => recallAll(String(args.query)),
+  },
+  {
+    // Model ids are cheap to list and any agent delegating may want a different
+    // quality/cost tradeoff than its own configured model.
+    names: ["list_models"],
+    specs: [LIST_MODELS_TOOL],
+    run: async () => listModelsSummary(),
+  },
+  {
+    // Recording work is open to any agent; acting on the list is the owner's job.
+    names: TODO_WRITE_TOOL_NAMES,
+    capability: "todos",
+    specs: TODO_WRITE_TOOLS,
+    run: (name, args, ctx) => callTodoTool(name, args, ctx.agentId),
+  },
+  {
+    names: TODO_OWNER_TOOL_NAMES,
+    capability: "todos-owner",
+    specs: TODO_OWNER_TOOLS,
+    run: (name, args, ctx) => callTodoTool(name, args, ctx.agentId),
+  },
+  {
+    names: ["activity_log"],
+    capability: "todos-owner",
+    specs: [ACTIVITY_LOG_TOOL],
+    run: (_name, args) => activityLog(args),
+  },
+  {
+    names: ["list_open_prs"],
+    capability: "github",
+    specs: [LIST_OPEN_PRS_TOOL],
+    run: (_name, args) => openPrSummary(args),
+  },
+  {
+    names: ["pr_status"],
+    capability: "github",
+    specs: [PR_STATUS_TOOL],
+    run: (_name, args) =>
+      livePrStatus(String(args.repo ?? ""), Number(args.number ?? 0)),
+  },
+  {
+    names: ["agent_health"],
+    capability: "todos-owner",
+    specs: [AGENT_HEALTH_TOOL],
+    run: (_name, args) => agentHealthView(args),
+  },
+  {
+    names: ["test_mcp_tool", "register_mcp_tool"],
+    capability: "toolsmith",
+    specs: TOOLSMITH_TOOLS,
+    run: async (name, args) =>
+      name === "test_mcp_tool"
+        ? await testMcpTool(String(args.filename))
+        : registerMcpTool(String(args.filename), String(args.agentId)),
+  },
+  {
+    names: ["list_agent_prompts"],
+    capability: "audit",
+    specs: [LIST_AGENT_PROMPTS_TOOL],
+    run: () => listAgentPrompts(),
+  },
+  {
+    names: ["activity_query"],
+    capability: "audit",
+    specs: [ACTIVITY_QUERY_TOOL],
+    run: (_name, args) => activityLog(args),
+  },
+  {
+    names: ["list_task_results"],
+    capability: "audit",
+    specs: [LIST_TASK_RESULTS_TOOL],
+    run: (_name, args) => listTaskResults(args),
+  },
+  {
+    names: ["list_conversation_messages"],
+    capability: "audit",
+    specs: [LIST_CONVERSATION_MESSAGES_TOOL],
+    run: (_name, args) => listConversationMessages(args),
+  },
+  {
+    names: ["update_agent_prompt"],
+    capability: "audit",
+    specs: [UPDATE_AGENT_PROMPT_TOOL],
+    run: (_name, args) => updateAgentPrompt(args),
+  },
+];
+
+/** Per-agent view of the registry: ask_agent is always offered and its spec
+ * depends on who is calling, so it's attached here rather than in the table. */
+function builtinTools(agent: AgentDef): ToolSpec[] {
+  const enabled = BUILTIN_ENTRIES.filter(
+    (entry) => !entry.capability || hasCapability(agent, entry.capability)
+  );
+  // With no other agents on the roster there is nobody to ask.
+  const askSpec = askAgentTool(agent.id);
+  return [...(askSpec ? [askSpec] : []), ...enabled.flatMap((entry) => entry.specs)];
+}
+
+/** Every tool name this agent can actually call: builtins plus whatever its
+ * attached MCP servers serve. Used by config-time prompt validation. */
+export async function resolvedToolNames(agent: AgentDef): Promise<string[]> {
+  const servers = chatServers(agent);
+  const mcpTools = servers.length ? await listTools(servers).catch(() => []) : [];
+  return [
+    ...mcpTools.map((t) => t.name),
+    ...builtinTools(agent).map((t) => t.name),
+  ];
+}
+
+function findBuiltin(name: string): BuiltinEntry | undefined {
+  return BUILTIN_ENTRIES.find((entry) => entry.names.includes(name));
+}
+
+
 async function execTask(
   agentId: string,
   taskText: string,
@@ -552,7 +986,9 @@ async function execTask(
           modelBackend: "ollama",
           model: process.env.OLLAMA_TEST_MODEL ?? "qwen3:8b",
         }
-      : configuredAgent;
+      : execution.model
+        ? overrideModel(configuredAgent, execution.model)
+        : configuredAgent;
 
   const conversationId = conversationOverride ?? getActiveConversationId(agentId);
   traceTask(taskId, agentId, "started", { conversationId, backend: agent.modelBackend, model: agent.model });
@@ -561,148 +997,37 @@ async function execTask(
     ? (db.prepare(`SELECT attempt FROM tasks WHERE id=?`).get(taskId) as { attempt: number } | undefined)?.attempt ?? 1
     : 1;
   if (attempt <= 1) {
-    logMessage(agentId, conversationId, "user", taskText);
+    logMessage(agentId, conversationId, "user", taskText, taskId);
     maybeSetTitle(conversationId, taskText);
   }
 
-  if (agent.modelBackend === "claude-code" || agent.modelBackend === "codex-cli") {
-    const unattended = hasCapability(agent, "unattended");
-    let worktree: WorktreeHandle | null = null;
-    try {
-      const repo = agentWorkspace(agent);
-      fs.mkdirSync(repo, { recursive: true });
-      if (unattended) worktree = await openWorktree(repo, agentId, taskText);
-      if (unattended && !worktree) {
-        throw new Error(
-          `Unattended execution requires a Git repository with worktree isolation: ${repo}`
-        );
-      }
-      const workspace = worktree?.dir ?? repo;
-      // An unattended run gets a fresh worktree every time, so a resumed session
-      // would carry a cwd that no longer exists. Start clean instead.
-      const previousSession = worktree
-        ? null
-        : agent.modelBackend === "codex-cli"
-          ? getCodexSessionId(conversationId)
-          : getClaudeSessionId(conversationId);
-      // Standing instructions only need to open a session; resumed sessions
-      // already have them, so don't burn tokens repeating the template.
-      const standingPrompt = [
-        agent.systemPrompt,
-        hasCapability(agent, "toolsmith") ? toolsmithPreamble(agentId) : "",
-        hasCapability(agent, "actions") ? STRUCTURED_RESULT_PREAMBLE : "",
-      ]
-        .filter(Boolean)
-        .join("\n\n");
-      const prompt = !previousSession && standingPrompt ? `${standingPrompt}\n\n${taskText}` : taskText;
-      // Attached MCP servers used to be silently dropped on this path: the CLI
-      // brings its own tools, so agentServers() was never consulted.
-      const mcpServers = Object.fromEntries(
-        agentServers(agent).map((s) => [s.id, { command: s.command, args: s.args }])
-      );
-      const cliResult =
-        agent.modelBackend === "codex-cli"
-          ? await runCodexCli(prompt, workspace, {
-              sessionId: previousSession ?? undefined,
-              model: agent.model,
-              mcpServers,
-              signal: execution.signal,
-            })
-          : await runClaudeCode(prompt, workspace, {
-              sessionId: previousSession ?? undefined,
-              mcpServers,
-              // Safe only because `workspace` is a throwaway worktree when this is set.
-              skipPermissions: Boolean(worktree),
-              signal: execution.signal,
-            });
-      traceTask(taskId, agentId, "model_call", {
-        backend: agent.modelBackend,
-        model: agent.model,
-        sessionResumed: Boolean(previousSession),
-      });
-      const { result, sessionId, usage } = cliResult;
-      if (sessionId) {
-        if (agent.modelBackend === "codex-cli") setCodexSessionId(conversationId, sessionId);
-        else setClaudeSessionId(conversationId, sessionId);
-      }
-      if (usage) {
-        recordUsage({
-          agentId,
-          taskId,
-          backend: agent.modelBackend,
-          model: agent.model || agent.modelBackend,
-          inputTokens: usage.inputTokens,
-          outputTokens: usage.outputTokens,
-          costUsd: usage.costUsd,
-        });
-      }
-      const applied = hasCapability(agent, "actions")
-        ? await applyStructuredActions(result, agentId, taskId)
-        : result;
-      // Investigators may mutate freely to test hypotheses, but their worktree is
-      // evidence, never implementation. Builders retain the existing commit/push path.
-      let finalResult = applied;
-      if (worktree && execution.discardWorktree) {
-        await removeWorktree(worktree);
-        worktree = null;
-      } else if (worktree) {
-        const project = agent.projectId
-          ? (db.prepare(`SELECT protected_paths,validation_commands,auto_pr FROM projects WHERE id=?`).get(agent.projectId) as
-              { protected_paths: string; validation_commands: string; auto_pr: number } | undefined)
-          : undefined;
-        let protectedPaths: string[] = [];
-        try { protectedPaths = JSON.parse(project?.protected_paths ?? "[]") as string[]; } catch { /* defaults still apply */ }
-        let validationCommands: string[] = [];
-        try { validationCommands = JSON.parse(project?.validation_commands ?? "[]") as string[]; } catch { /* no project checks */ }
-        await validateWorktree(worktree.dir, validationCommands);
-        traceTask(taskId, agentId, "validation", { commands: validationCommands, ok: true });
-        // The agent's own reply is the report; the task text is the instruction
-        // it was given, and titling a PR with that says nothing about the change.
-        const result = await finishWorktree(
-          worktree,
-          {
-            title: execution.pr?.title || applied,
-            outcome: applied,
-            details: execution.pr?.details,
-          },
-          protectedPaths,
-          project?.auto_pr !== 0
-        );
-        finalResult += describeResult(result);
-        if (result.prUrl) {
-          await notify(
-            `PR open: ${agentId}`,
-            `${execution.pr?.title || applied.split("\n")[0]}\n${result.filesChanged} file(s) changed`,
-            { tags: "twisted_rightwards_arrows", click: result.prUrl }
-          );
-        }
-      }
-      logMessage(agentId, conversationId, "assistant", finalResult);
-      setAgentStatus(agentId, "idle");
-      return finalResult;
-    } catch (err) {
-      // A failed run leaves nothing behind; the branch only exists if it worked.
-      if (worktree) await removeWorktree(worktree);
-      if (!isNetworkError(err)) {
-        logMessage(agentId, conversationId, "assistant", `⚠️ Task failed: ${(err as Error).message}`);
-        setAgentStatus(agentId, "error");
-        throw err;
-      }
-      // Offline: fall through to the local chat path below.
-      emitEvent({ type: "tool_call", agentId, tool: "offline-fallback", detail: FALLBACK_MODEL });
-      traceTask(taskId, agentId, "fallback", { from: agent.modelBackend, to: FALLBACK_MODEL });
-    }
+  if (isCliBackend(agent.modelBackend)) {
+    const outcome = await runCliTask({
+      agent,
+      agentId,
+      taskText,
+      conversationId,
+      taskId,
+      execution,
+      deps: {
+        logMessage,
+        applyStructuredActions,
+        toolsmithPreamble,
+        structuredResultPreamble: STRUCTURED_RESULT_PREAMBLE,
+      },
+    });
+    if (outcome.kind === "done") return outcome.result;
   }
 
   try {
     // Cloud backends degrade to the local Ollama model mid-task if the network
     // drops; claude-code agents that reached this point are already offline.
     let activeBackend: BackendId =
-      agent.modelBackend === "claude-code" || agent.modelBackend === "codex-cli"
+      ["claude-code", "codex-cli", "opencode"].includes(agent.modelBackend)
         ? "ollama"
         : (agent.modelBackend as BackendId);
     let activeModel =
-      agent.modelBackend === "claude-code" || agent.modelBackend === "codex-cli"
+      ["claude-code", "codex-cli", "opencode"].includes(agent.modelBackend)
         ? FALLBACK_MODEL
         : agent.model;
 
@@ -711,7 +1036,23 @@ async function execTask(
       systemPrompt: string,
       toolSpecsArg?: { name: string; description: string; parameters: Record<string, unknown> }[]
     ) => {
+      const progressId = traceTask(taskId, agentId, "progress", {
+        source: "harness",
+        phase: "started",
+        itemType: "model",
+        backend: activeBackend,
+        model: activeModel,
+      });
       const track = (result: ChatResult) => {
+        traceTask(taskId, agentId, "progress", {
+          source: "harness",
+          phase: "completed",
+          itemType: "model",
+          itemId: progressId,
+          backend: activeBackend,
+          model: activeModel,
+          toolCalls: result.toolCalls.length,
+        });
         if (result.usage) {
           recordUsage({
             agentId,
@@ -739,10 +1080,19 @@ async function execTask(
           })
         );
       } catch (err) {
+        traceTask(taskId, agentId, "progress", {
+          source: "harness",
+          phase: "failed",
+          itemType: "model",
+          itemId: progressId,
+          backend: activeBackend,
+          model: activeModel,
+          error: safeProgressText((err as Error).message),
+        });
         if (activeBackend === "ollama" || !isFallbackWorthy(err)) throw err;
         activeBackend = "ollama";
         activeModel = FALLBACK_MODEL;
-        emitEvent({ type: "tool_call", agentId, tool: "offline-fallback", detail: FALLBACK_MODEL });
+        emitEvent({ type: "tool_call", agentId, tool: "offline-fallback", detail: FALLBACK_MODEL, taskId });
         traceTask(taskId, agentId, "fallback", { to: FALLBACK_MODEL, error: String((err as Error).message) });
         return track(
           await getBackend(activeBackend).chat(messages, systemPrompt, activeModel, toolSpecsArg, {
@@ -777,7 +1127,14 @@ async function execTask(
       "the user's requested action: never turn a read or lookup into a write. If the " +
       "answer is already in context, answer directly without delegating. Operationally, " +
       "a queued task with no lease survives restart unchanged—never call it orphaned " +
-      "or requeue it; only an orphaned running lease is requeued with bounded retries.";
+      "or requeue it; only an orphaned running lease is requeued with bounded retries." +
+      "\n\nOnly claim actions you actually performed with a tool call in this reply: " +
+      "if you did not create, assign, or dispatch something, do not say you did — " +
+      "report the todo/task ids the tools returned and say plainly what is still " +
+      "pending. Answer the user's question in your first sentence; skip process " +
+      "narration ('Now I have accurate state', 'Let me evaluate'). Replies render " +
+      "in chat, so light markdown works — **bold**, `code`, code blocks, short " +
+      "bullet lists; avoid tables and deeply nested structure.";
 
     const context = await buildContext(conversationId, activeModel, chat);
     emitEvent({
@@ -822,8 +1179,10 @@ async function execTask(
     };
     /** Conversation index of each tool result → the round that produced it. */
     const toolResultRound = new Map<number, number>();
+    let roundsUsed = 0;
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      roundsUsed++;
       if (execution.signal?.aborted) throw new Error("Task cancelled");
       const result = await chat(
         pruneToolResults(conversation, toolResultRound, round, pruneOptions),
@@ -834,6 +1193,15 @@ async function execTask(
       if (!result.toolCalls.length) {
         finalText = result.content ?? "";
         break;
+      }
+
+      // Capture the model's reasoning between tool calls as a structured trace.
+      // This is what the agent was "thinking" before deciding which tools to call.
+      if (result.content?.trim()) {
+        traceTask(taskId, agentId, "reasoning", {
+          content: result.content.slice(0, 2000),
+          round,
+        });
       }
 
       conversation.push({
@@ -848,6 +1216,7 @@ async function execTask(
           agentId,
           tool: call.name,
           detail: summarizeArgs(call.arguments),
+          taskId,
         });
         const toolSpan = traceTask(taskId, agentId, "tool_call", {
           tool: call.name,
@@ -855,26 +1224,22 @@ async function execTask(
           argumentKeys: Object.keys(call.arguments),
           round,
         });
+        traceTask(taskId, agentId, "progress", {
+          source: "harness",
+          phase: "started",
+          itemType: "mcp_tool",
+          itemId: call.id,
+          tool: call.name,
+          round,
+        });
         let output: string;
-        if (call.name === "ask_agent") {
-          setAgentStatus(agentId, "waiting");
-          output = await askAgent(
+        const builtin = findBuiltin(call.name);
+        if (builtin) {
+          output = await builtin.run(call.name, call.arguments, {
             agentId,
-            String(call.arguments.agentId),
-            String(call.arguments.message),
-            callChain
-          );
-          setAgentStatus(agentId, "working");
-        } else if (call.name === "recall_history") {
-          output = recallHistory(agentId, String(call.arguments.query), conversationId);
-        } else if (TODO_TOOL_NAMES.includes(call.name)) {
-          output = callTodoTool(call.name, call.arguments, agentId);
-        } else if (call.name === "activity_log") {
-          output = activityLog(call.arguments);
-        } else if (call.name === "test_mcp_tool") {
-          output = await testMcpTool(String(call.arguments.filename));
-        } else if (call.name === "register_mcp_tool") {
-          output = registerMcpTool(String(call.arguments.filename), String(call.arguments.agentId));
+            conversationId,
+            callChain,
+          });
         } else if (needsApproval(agent, call.name)) {
           setAgentStatus(agentId, "waiting");
           const outcome = await requestApproval(
@@ -911,6 +1276,15 @@ async function execTask(
           outputLength: output.length,
           error: output.startsWith("Error:"),
         }, undefined, toolSpan);
+        traceTask(taskId, agentId, "progress", {
+          source: "harness",
+          phase: output.startsWith("Error:") ? "failed" : "completed",
+          itemType: "mcp_tool",
+          itemId: call.id,
+          tool: call.name,
+          status: output.startsWith("Error:") ? "error" : "completed",
+          round,
+        });
         conversation.push({
           role: "tool",
           content: capToolResult(output, singleResultCap, activeModel),
@@ -934,11 +1308,36 @@ async function execTask(
       finalText = wrapUp.content ?? "";
     }
 
-    logMessage(agentId, conversationId, "assistant", finalText);
+    logMessage(agentId, conversationId, "assistant", finalText, taskId);
     setAgentStatus(agentId, "idle");
+
+    // Post-task reflection: only for substantial tasks (3+ tool rounds) to avoid
+    // doubling API cost on quick lookups.
+    if (taskId && roundsUsed >= 3) {
+      try {
+        const reflection = await chat(
+          [
+            ...conversation.slice(-4),
+            {
+              role: "user" as const,
+              content:
+                "Based on what you just did, what would you do differently next time? " +
+                "Answer in 1-2 sentences. If nothing comes to mind, say 'No change needed.'",
+            },
+          ],
+          "You are a reflective agent that learns from past work. Keep answers to one sentence."
+        );
+        if (reflection.content && !/no change needed/i.test(reflection.content)) {
+          logMessage(agentId, conversationId, "assistant", `[Reflection] ${reflection.content}`, taskId);
+        }
+      } catch {
+        // Reflection is best-effort; never block task completion.
+      }
+    }
+
     return finalText;
   } catch (err) {
-    logMessage(agentId, conversationId, "assistant", `⚠️ Task failed: ${(err as Error).message}`);
+    logMessage(agentId, conversationId, "assistant", `⚠️ Task failed: ${(err as Error).message}`, taskId);
     setAgentStatus(agentId, "error");
     throw err;
   }

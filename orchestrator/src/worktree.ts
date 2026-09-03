@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { env } from "./env.js";
 
 const run = promisify(execFile);
 
@@ -23,7 +24,7 @@ const run = promisify(execFile);
  * matters when one of these repos carries 15 GB of history.
  */
 
-const WORKTREE_ROOT = path.join(os.homedir(), ".agent-console", "worktrees");
+const WORKTREE_ROOT = env.AGENT_WORKTREE_ROOT ?? path.join(os.homedir(), ".agent-console", "worktrees");
 
 export interface WorktreeHandle {
   dir: string;

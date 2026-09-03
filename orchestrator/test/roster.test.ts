@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { db } from "../src/db.js";
 import {
   chatServers,
   createAgent,
+  defaultAgentFor,
   deleteAgent,
   getAgent,
   hasCapability,
@@ -9,6 +11,20 @@ import {
   listCategories,
   updateAgent,
 } from "../src/roster.js";
+
+describe("shipped specialists", () => {
+  it("includes a code reviewer with an explicit merge gate", () => {
+    const reviewer = defaultAgentFor("code-review")!;
+    expect(reviewer.modelBackend).toBe("opencode");
+    expect(reviewer.systemPrompt).toMatch(/Merge only when the current task explicitly/);
+    expect(reviewer.systemPrompt).toMatch(/Never use an admin bypass/);
+    expect(reviewer.systemPrompt).toMatch(/Local validation is a required part of review/);
+    expect(reviewer.systemPrompt).toMatch(/Record each exact command and outcome/);
+    expect(reviewer.systemPrompt).toMatch(/explicitly authorizes conflict resolution/);
+    expect(reviewer.systemPrompt).toMatch(/normal non-force push/);
+    expect(reviewer.systemPrompt).toMatch(/remote head has not changed/);
+  });
+});
 
 describe("roster CRUD", () => {
   it("creates an agent with defaults and lists it", () => {
@@ -66,6 +82,16 @@ describe("roster CRUD", () => {
 
   it("returns undefined when patching an agent that does not exist", () => {
     expect(updateAgent("ghost", { role: "x" })).toBeUndefined();
+  });
+
+  it("rejects invalid backends and refuses to delete active agents", () => {
+    expect(() => createAgent({ id: "bad-backend", modelBackend: "shell" })).toThrow(/Unknown model backend/);
+    createAgent({ id: "busy" });
+    db.prepare(
+      `INSERT INTO tasks (agent_id,conversation_id,text,status) VALUES ('busy',1,'work','queued')`
+    ).run();
+    expect(() => deleteAgent("busy")).toThrow(/active tasks/);
+    expect(getAgent("busy")).toBeTruthy();
   });
 });
 

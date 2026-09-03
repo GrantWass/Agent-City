@@ -84,6 +84,29 @@ export function pruneOldRoutineConversations(
   return rows.length;
 }
 
+/**
+ * Trim A2A side-channel conversations to a fixed message cap so they don't
+ * grow without bound. Keeps the most recent messages and their FTS entries.
+ */
+export function pruneA2AMessages(agentId: string, cap = 200): number {
+  const row = db
+    .prepare(`SELECT id FROM conversations WHERE agent_id = ? AND kind = 'a2a'`)
+    .get(agentId) as { id: number } | undefined;
+  if (!row) return 0;
+  const count = db
+    .prepare(`SELECT count(*) AS n FROM messages WHERE conversation_id = ?`)
+    .get(row.id) as { n: number };
+  if (count.n <= cap) return 0;
+  const keep = db
+    .prepare(`SELECT id FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?`)
+    .all(row.id, cap) as { id: number }[];
+  const minId = keep.length ? keep[keep.length - 1].id : 0;
+  db.prepare(`DELETE FROM messages_fts WHERE conversation_id = ? AND rowid IN
+    (SELECT id FROM messages WHERE conversation_id = ? AND id < ?)`).run(row.id, row.id, minId);
+  db.prepare(`DELETE FROM messages WHERE conversation_id = ? AND id < ?`).run(row.id, minId);
+  return count.n - cap;
+}
+
 export function deleteConversation(agentId: string, conversationId: number): boolean {
   const row = db
     .prepare(`SELECT id FROM conversations WHERE id = ? AND agent_id = ?`)
@@ -110,15 +133,51 @@ export interface RecallResult {
   created_at: string;
 }
 
+export interface GlobalRecallResult extends RecallResult {
+  agent_id: string;
+}
+
+/**
+ * FTS recall across every agent's messages — the orchestrator's "has anyone
+ * ever dealt with this" check. Nothing here is scoped to a single thread; the
+ * orchestrator uses this before claiming a question is unanswered.
+ */
+export function searchAllHistory(query: string): GlobalRecallResult[] {
+  const terms = query.replace(/[^\p{L}\p{N} ]/gu, " ").trim().split(/\s+/).filter(Boolean);
+  if (!terms.length) return [];
+  const match = terms.map((t) => `"${t}"`).join(" OR ");
+
+  return db
+    .prepare(
+      `SELECT m.role, m.content, c.title, m.created_at, c.agent_id
+       FROM messages_fts f
+       JOIN messages m ON m.id = f.message_id
+       JOIN conversations c ON c.id = m.conversation_id
+       WHERE messages_fts MATCH ?
+       ORDER BY m.importance DESC, rank, m.created_at DESC LIMIT 10`
+    )
+    .all(match) as GlobalRecallResult[];
+}
+
 export function searchHistory(
   agentId: string,
   query: string,
-  excludeConversationId: number
+  excludeConversationId: number,
+  includeCurrent = false
 ): RecallResult[] {
   // FTS5 MATCH syntax chokes on punctuation; reduce the query to bare terms.
   const terms = query.replace(/[^\p{L}\p{N} ]/gu, " ").trim().split(/\s+/).filter(Boolean);
   if (!terms.length) return [];
   const match = terms.map((t) => `"${t}"`).join(" OR ");
+
+  // By default skip the conversation the caller is reading right now, so the
+  // live thread doesn't shadow older material. includeCurrent widens the search
+  // to it — used to recover the agent's own earlier statements once the thread
+  // has been compressed by buildContext.
+  const where = includeCurrent
+    ? "f.agent_id = ? AND messages_fts MATCH ?"
+    : "f.agent_id = ? AND messages_fts MATCH ? AND m.conversation_id != ?";
+  const params = includeCurrent ? [agentId, match] : [agentId, match, excludeConversationId];
 
   return db
     .prepare(
@@ -126,10 +185,10 @@ export function searchHistory(
        FROM messages_fts f
        JOIN messages m ON m.id = f.message_id
        JOIN conversations c ON c.id = m.conversation_id
-       WHERE f.agent_id = ? AND messages_fts MATCH ? AND m.conversation_id != ?
+       WHERE ${where}
        ORDER BY m.importance DESC, rank, m.created_at DESC LIMIT 5`
     )
-    .all(agentId, match, excludeConversationId) as RecallResult[];
+    .all(...params) as RecallResult[];
 }
 
 export function getSummaryState(conversationId: number): {
@@ -154,32 +213,42 @@ export function setSummaryState(
   );
 }
 
+type BackendSessionColumn = "claude_session_id" | "codex_session_id" | "opencode_session_id";
+
+export function getSessionId(conversationId: number, column: BackendSessionColumn): string | null {
+  const row = db
+    .prepare(`SELECT ${column} FROM conversations WHERE id = ?`)
+    .get(conversationId) as Record<string, string | null> | undefined;
+  return row?.[column] ?? null;
+}
+
+export function setSessionId(conversationId: number, column: BackendSessionColumn, sessionId: string) {
+  db.prepare(`UPDATE conversations SET ${column} = ? WHERE id = ?`).run(sessionId, conversationId);
+}
+
+/** @deprecated Use getSessionId(cId, 'claude_session_id') */
 export function getClaudeSessionId(conversationId: number): string | null {
-  const row = db
-    .prepare(`SELECT claude_session_id FROM conversations WHERE id = ?`)
-    .get(conversationId) as { claude_session_id: string | null } | undefined;
-  return row?.claude_session_id ?? null;
+  return getSessionId(conversationId, "claude_session_id");
 }
-
+/** @deprecated Use setSessionId(cId, 'claude_session_id', id) */
 export function setClaudeSessionId(conversationId: number, sessionId: string) {
-  db.prepare(`UPDATE conversations SET claude_session_id = ? WHERE id = ?`).run(
-    sessionId,
-    conversationId
-  );
+  setSessionId(conversationId, "claude_session_id", sessionId);
 }
-
+/** @deprecated Use getSessionId(cId, 'codex_session_id') */
 export function getCodexSessionId(conversationId: number): string | null {
-  const row = db
-    .prepare(`SELECT codex_session_id FROM conversations WHERE id = ?`)
-    .get(conversationId) as { codex_session_id: string | null } | undefined;
-  return row?.codex_session_id ?? null;
+  return getSessionId(conversationId, "codex_session_id");
 }
-
+/** @deprecated Use setSessionId(cId, 'codex_session_id', id) */
 export function setCodexSessionId(conversationId: number, sessionId: string) {
-  db.prepare(`UPDATE conversations SET codex_session_id = ? WHERE id = ?`).run(
-    sessionId,
-    conversationId
-  );
+  setSessionId(conversationId, "codex_session_id", sessionId);
+}
+/** @deprecated Use getSessionId(cId, 'opencode_session_id') */
+export function getOpenCodeSessionId(conversationId: number): string | null {
+  return getSessionId(conversationId, "opencode_session_id");
+}
+/** @deprecated Use setSessionId(cId, 'opencode_session_id', id) */
+export function setOpenCodeSessionId(conversationId: number, sessionId: string) {
+  setSessionId(conversationId, "opencode_session_id", sessionId);
 }
 
 export function maybeSetTitle(conversationId: number, firstMessage: string) {

@@ -19,7 +19,7 @@ it is editable from the UI. Nothing about an agent lives in code.
   Structured-output validation warnings appear on the job rather than being
   silently discarded.
 - **Config** — name, role, category, system prompt, model, workspace directory,
-  and tools. One model list covers Codex CLI, Claude Code, DeepSeek and whatever you have
+  and tools. One model list covers Codex CLI, Claude Code, OpenCode, DeepSeek and whatever you have
   pulled in Ollama; picking one sets its backend for you. Add, disable, or delete
   agents here.
 - **Digest** — what happened while you weren't watching: routines that ran and
@@ -136,6 +136,9 @@ Shipped integrations:
   never a shell, so nothing an agent says can become a command. Cost Explorer
   bills **$0.01 per query**, which the tool descriptions tell the agent about.
   Needs `ce:GetCostAndUsage` on whichever identity `aws configure` set up.
+- **Traffic analytics** — read-only Vercel Web Analytics (through an authenticated
+  `vercel` CLI) plus Google Search Console clicks, impressions, CTR, position,
+  top queries and pages (through a service account with property access).
 
 Setting an agent's **workspace directory** gives it scoped file access on any
 backend. How much depends on the model: agents under a 32k context window get
@@ -259,6 +262,13 @@ on time or late.
   (`codex` on your PATH) — powers the default coding agents
 - *(Optional)* **Claude Code CLI** installed and logged in (`claude` on your PATH)
   — keeps the Claude Code backend available
+- *(Optional)* **[OpenCode](https://opencode.ai/docs)** installed and connected
+  (`opencode` on your PATH) — provides the Ox Alpha Free alternative:
+  ```sh
+  npm install -g opencode-ai
+  opencode auth login
+  opencode models | grep ox-alpha
+  ```
 - *(Optional)* A **DeepSeek API key** to switch agents to a DeepSeek model
 
 ## Setup
@@ -275,16 +285,24 @@ Optional environment (`orchestrator/.env`):
 
 | Variable | Purpose |
 |---|---|
+| `HOST`, `CORS_ORIGINS` | API bind address and browser-origin allowlist; defaults are local-only |
+| `API_TOKEN` | Required for a non-loopback `HOST`; send as a bearer token (the UI reads `VITE_ORCHESTRATOR_TOKEN` or `agent-city-api-token` from local storage) |
 | `DEEPSEEK_API_KEY` | Enables the DeepSeek backend |
 | `CANVAS_API_TOKEN`, `CANVAS_BASE_URL` | Canvas integration for the Coursework agent |
 | `NTFY_TOPIC` | Push notifications for routine results and approvals |
 | `TELEGRAM_BOT_TOKEN` | Optional Telegram bot token for the Orchestrator concierge |
 | `TELEGRAM_ALLOWED_USER_ID` | Only this Telegram account may message the concierge |
 | `TELEGRAM_BRIEFING_SCHEDULE` | Local-time cron for the consolidated briefing (default `0 8 * * *`) |
+| `DISCORD_BOT_TOKEN` | Enables the read-only Discord integration (bot needs the Message Content Intent) |
+| `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USERNAME`, `REDDIT_PASSWORD` | Reddit script-app credentials for the read-only Reddit integration — see [docs/reddit-setup.md](docs/reddit-setup.md) |
 | `BRAVE_API_KEY` / `TAVILY_API_KEY` | Better web search than the keyless default |
 | `BROWSER_CDP_URL` | Where Chrome exposes DevTools (default `http://localhost:9222`) |
 | `ROUTINES_DISABLED` | Set to skip scheduled routines (useful in development) |
+| `GOOGLE_APPLICATION_CREDENTIALS`, `GSC_SITE_URL` | Search Console service-account key path and property |
+| `VERCEL_ANALYTICS_PROJECT` | Vercel project used by the traffic analytics integration |
 | `AGENT_DB` | Override the SQLite path (tests use `:memory:`) |
+| `AGENT_WORKTREE_ROOT` | Override the unattended-worktree directory for restricted service accounts or CI |
+| `RETENTION_DAYS` | Retain unreferenced terminal task and operational history (default 180 days) |
 
 ## Tests
 

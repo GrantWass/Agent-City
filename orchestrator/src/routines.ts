@@ -1,5 +1,5 @@
 import { db } from "./db.js";
-import { submitTask } from "./agents.js";
+import { registerTaskEffect, submitTask } from "./jobs.js";
 import { createConversation, getA2AConversationId } from "./conversations.js";
 import { emitEvent } from "./events.js";
 import { getAgent } from "./roster.js";
@@ -7,6 +7,10 @@ import { hasCapability } from "./roster.js";
 import { describeCron, isValidCron, parseCron, previousMatch } from "./cron.js";
 import { enqueueInvestigationWorkflow } from "./workflows.js";
 import { recordProviderFailure, reportIncident } from "./control.js";
+import { notify } from "./notify.js";
+import { sendTelegramToOwner } from "./telegram.js";
+import { listTodos } from "./todos.js";
+import { startPoller } from "./poller.js";
 
 export interface Routine {
   id: string;
@@ -23,6 +27,8 @@ export interface Routine {
   workflow: "standard" | "investigate";
   implementer_agent_id: string | null;
   auto_dispatch: number;
+  /** Push a successful run's result to the user (Telegram, else ntfy). */
+  notify: number;
   project_id: string | null;
   created_at: string;
 }
@@ -50,6 +56,7 @@ export interface RoutineInput {
   workflow?: "standard" | "investigate";
   implementerAgentId?: string | null;
   autoDispatch?: boolean;
+  notify?: boolean;
   projectId?: string | null;
 }
 
@@ -74,9 +81,9 @@ export function createRoutine(input: RoutineInput): Routine {
   db.prepare(
     `INSERT INTO routines
        (id, agent_id, title, prompt, schedule, fresh_conversation, enabled,
-        workflow, implementer_agent_id, auto_dispatch, project_id)
+        workflow, implementer_agent_id, auto_dispatch, notify, project_id)
      VALUES (@id, @agentId, @title, @prompt, @schedule, @freshConversation, @enabled,
-             @workflow, @implementerAgentId, @autoDispatch, @projectId)`
+             @workflow, @implementerAgentId, @autoDispatch, @notify, @projectId)`
   ).run({
     id,
     agentId: input.agentId,
@@ -88,6 +95,7 @@ export function createRoutine(input: RoutineInput): Routine {
     workflow: input.workflow === "investigate" ? "investigate" : "standard",
     implementerAgentId: input.implementerAgentId || null,
     autoDispatch: input.autoDispatch ? 1 : 0,
+    notify: input.notify ? 1 : 0,
     projectId: input.projectId ?? (getAgent(input.agentId)?.projectId || null),
   });
 
@@ -147,6 +155,10 @@ export function updateRoutine(id: string, patch: RoutineInput): Routine | undefi
     sets.push("auto_dispatch = ?");
     values.push(patch.autoDispatch ? 1 : 0);
   }
+  if (patch.notify !== undefined) {
+    sets.push("notify = ?");
+    values.push(patch.notify ? 1 : 0);
+  }
   if (patch.projectId !== undefined) {
     sets.push("project_id = ?");
     values.push(patch.projectId || null);
@@ -200,14 +212,61 @@ export function isDue(routine: Routine, now = new Date()): boolean {
   return slot.getTime() > lastRun.getTime();
 }
 
-const RETRY_DELAY_MS = 10 * 60 * 1000;
-const retriedToday = new Set<string>();
-
-/** Explicit quota resets cannot recover during the generic ten-minute retry window. */
-export function shouldRetryRoutineError(error: unknown): boolean {
-  const message = String((error as Error)?.message ?? error);
-  return !/(?:hit your limit|quota|rate.?limit)[\s\S]{0,200}\breset(?:s|ting)?\b/i.test(message);
+/** Telegram is the rich channel the briefing already uses; ntfy is the
+ * best-effort phone push that no-ops when unconfigured. Delivery failure must
+ * never flip a run that actually succeeded. */
+async function deliverRoutineResult(routine: Routine, result: string): Promise<void> {
+  const body = `${routine.title}\n\n${result.slice(0, 3500)}`;
+  if (await sendTelegramToOwner(body)) return;
+  await notify(routine.title, result.slice(0, 1800), { strict: true });
 }
+
+const CONTINUOUS_WORK_MAX_DEPTH = 5;
+
+function scheduleContinuation(agentId: string, conversationId: number, depth: number) {
+  if (depth >= CONTINUOUS_WORK_MAX_DEPTH) return;
+  const unassigned = listTodos("open").filter((todo) => !todo.assigned_agent_id);
+  if (!unassigned.length) return;
+  submitTask(agentId,
+    `Follow-up cycle (${depth + 1}/${CONTINUOUS_WORK_MAX_DEPTH}): inspect the ${unassigned.length} ` +
+    "open unassigned todo(s), dispatch each to the appropriate agent, and report what remains blocked.",
+    {
+      conversationId,
+      effects: [{ kind: "continuation", payload: { agentId, conversationId, depth: depth + 1 } }],
+    }
+  );
+}
+
+registerTaskEffect("continuation", (payload, task) => {
+  if (task.task_status === "done") {
+    scheduleContinuation(String(payload.agentId), Number(payload.conversationId), Number(payload.depth));
+  }
+});
+
+registerTaskEffect("routine", async (payload, task) => {
+  const routine = getRoutine(String(payload.routineId));
+  const ok = task.task_status === "done";
+  const outcome = ok ? String(task.result ?? "Completed") : String(task.task_error ?? `Task ${task.task_status}`);
+  db.prepare(
+    `UPDATE routine_runs SET status=?,result=?,error=?,finished_at=datetime('now') WHERE id=?`
+  ).run(ok ? "done" : "error", ok ? outcome.slice(0, 4000) : null,
+    ok ? null : outcome.slice(0, 4000), Number(payload.routineRunId));
+  if (!routine) return;
+  db.prepare(`UPDATE routines SET last_status=?,last_result=? WHERE id=?`).run(
+    ok ? "done" : "error", outcome.slice(0, 2000), routine.id);
+  emitEvent({ type: "routines" });
+  if (ok) {
+    if (routine.notify === 1) await deliverRoutineResult(routine, outcome);
+    if (routine.agent_id === "orchestrator") {
+      scheduleContinuation(routine.agent_id, Number(payload.conversationId), 0);
+    }
+  } else {
+    const agent = getAgent(routine.agent_id);
+    const reset = recordProviderFailure(agent?.modelBackend ?? "unknown", outcome);
+    await reportIncident(`routine:${routine.id}:${reset ? "provider" : "failure"}`,
+      `${agent?.name ?? routine.agent_id} routine failed`, outcome, "high");
+  }
+});
 
 export function runRoutine(routine: Routine, retryContext?: string): number {
   const agent = getAgent(routine.agent_id);
@@ -217,8 +276,8 @@ export function runRoutine(routine: Routine, retryContext?: string): number {
     ? createConversation(routine.agent_id).id
     : getA2AConversationId(routine.agent_id);
 
-  if (routine.workflow === "investigate" && agent.modelBackend !== "claude-code") {
-    throw new Error("Investigation routines require a Claude Code agent");
+  if (routine.workflow === "investigate" && !["claude-code", "codex-cli", "opencode"].includes(agent.modelBackend)) {
+    throw new Error("Investigation routines require a coding CLI agent (claude-code, codex-cli, or opencode)");
   }
   if (routine.workflow === "investigate" && !hasCapability(agent, "unattended")) {
     throw new Error("Investigation routines require unattended worktree isolation");
@@ -255,41 +314,10 @@ export function runRoutine(routine: Routine, retryContext?: string): number {
     });
   }
 
-  const recordRun = (status: string, result: string, taskId?: number) => {
-    db.prepare(`UPDATE routines SET last_status = ?, last_result = ? WHERE id = ?`).run(
-      status,
-      result.slice(0, 2000),
-      routine.id
-    );
-    db.prepare(
-      `UPDATE routine_runs SET status=?,result=?,error=?,task_id=COALESCE(?,task_id),
-       finished_at=datetime('now') WHERE id=?`
-    ).run(status, status === "done" ? result.slice(0, 4000) : null,
-      status === "error" ? result.slice(0, 4000) : null, taskId ?? null, routineRunId);
-    emitEvent({ type: "routines" });
-  };
-
-  let taskId = 0;
+let taskId = 0;
   taskId = submitTask(routine.agent_id, text, {
     conversationId,
-    onDone: (result) => {
-      recordRun("done", result, taskId);
-    },
-    onError: (err) => {
-      recordRun("error", err.message, taskId);
-      const reset = recordProviderFailure(agent.modelBackend, err);
-      void reportIncident(`routine:${routine.id}:${reset ? "provider" : "failure"}`,
-        `${agent.name} routine failed`, err.message, "high");
-      // One-shot retry per routine per day.
-      const key = `${routine.id}:${new Date().toDateString()}`;
-      if (!reset && shouldRetryRoutineError(err) && !retriedToday.has(key)) {
-        retriedToday.add(key);
-        setTimeout(() => {
-          const fresh = getRoutine(routine.id);
-          if (fresh?.enabled) runRoutine(fresh, err.message);
-        }, RETRY_DELAY_MS);
-      }
-    },
+    effects: [{ kind: "routine", payload: { routineId: routine.id, routineRunId, conversationId } }],
   });
   db.prepare(`UPDATE routine_runs SET task_id=? WHERE id=?`).run(taskId, routineRunId);
   return taskId;
@@ -313,6 +341,5 @@ export function startRoutines(log: (msg: string) => void) {
     }
   };
   // A short delay lets the process finish booting before the first sweep.
-  setTimeout(tick, 15 * 1000);
-  setInterval(tick, 60 * 1000);
+  return startPoller(tick, 60 * 1000, 15 * 1000);
 }
