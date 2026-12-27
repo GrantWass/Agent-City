@@ -8,7 +8,8 @@ import { NotesPanel } from './components/Notes'
 import type { Note } from './components/Notes'
 import { I80Things } from './components/I80Things'
 import { Socca } from './components/Socca'
-import { Videos } from './components/Videos'
+import { Physics } from './components/Physics'
+import { Sites } from './components/Sites'
 import type { QueueState } from './components/PostQueue'
 import './App.css'
 
@@ -52,6 +53,16 @@ const generalStarters = [
   { label: 'Find a quick win', text: 'Find one small, high-impact improvement in this project I could ship today. Explain it and wait for my go-ahead before editing.' },
 ]
 
+const tabs = [
+  { id: 'chat', label: 'Chat', icon: 'chat' },
+  { id: 'notes', label: 'Notes', icon: 'note' },
+  { id: 'socca', label: 'Socca', icon: 'ball' },
+  { id: 'physics', label: 'Physics', icon: 'atom' },
+  { id: 'i80', label: 'I-80 Things', icon: 'road' },
+  { id: 'sites', label: 'Sites', icon: 'chart' },
+] as const
+type Panel = typeof tabs[number]['id']
+
 function Icon({ name, size = 20 }: { name: string; size?: number }) {
   const paths: Record<string, ReactNode> = {
     plus: <path d="M12 5v14M5 12h14" />,
@@ -64,7 +75,8 @@ function Icon({ name, size = 20 }: { name: string; size?: number }) {
     chevron: <path d="m9 5 7 7-7 7" />,
     chat: <path d="M21 11a9 9 0 0 1-9 9H4l-2 2V11a9 9 0 0 1 19 0Z" />,
     note: <><path d="M6 3h9l4 4v14H6z" /><path d="M15 3v5h5M9 12h6M9 16h4" /></>,
-    video: <><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m10 8 6 4-6 4Z" /></>,
+    atom: <><circle cx="12" cy="12" r="1.5" /><ellipse cx="12" cy="12" rx="9.5" ry="4" transform="rotate(45 12 12)" /><ellipse cx="12" cy="12" rx="9.5" ry="4" transform="rotate(-45 12 12)" /></>,
+    chart: <path d="M4 20h16M7 16v-4m5 4V5m5 11V9" />,
     ball: <><circle cx="12" cy="12" r="9" /><path d="m12 7 5 4-2 6H9l-2-6 5-4Zm0 0V3m5 8 4-2m-6 8 2 3m-8-3-2 3m0-9L3 9" /></>,
     road: <><path d="m7 3-4 18M17 3l4 18M12 3v3m0 4v4m0 4v3" /></>,
     upload: <><path d="M12 16V4m-5 5 5-5 5 5" /><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" /></>,
@@ -80,10 +92,10 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>([])
   const [sessions, setSessions] = useState<Session[]>([])
   const [notes, setNotes] = useState<Note[]>([])
-  const [panel, setPanel] = useState<'chat' | 'notes' | 'i80' | 'videos' | 'socca'>(() => {
+  const [panel, setPanel] = useState<Panel>(() => {
     // ?panel=socca opens a panel directly (handy as a home-screen bookmark)
     const wanted = new URLSearchParams(window.location.search).get('panel')
-    return wanted === 'socca' || wanted === 'videos' || wanted === 'notes' || wanted === 'i80' ? wanted : 'chat'
+    return tabs.find(tab => tab.id === wanted)?.id ?? 'chat'
   })
   const [projectId, setProjectId] = useState('')
   const [provider, setProvider] = useState('codex')
@@ -312,12 +324,12 @@ export default function App() {
       <div className="laptop-card"><Icon name="laptop" /><div><strong>{hostname}</strong><span>{connection}</span></div><button className="icon-button" aria-label="Reconnect to laptop" title="Reconnect" onClick={() => setReload(r => r + 1)}>↻</button></div>
     </aside>
     <main className="workspace">
-      <header className="topbar"><button className="icon-button" aria-label="Toggle chat history" aria-expanded={sidebar} aria-controls="chat-sidebar" onClick={() => setSidebar(!sidebar)}><Icon name="menu" /></button><div className="breadcrumb">{panel === 'videos' ? <><span>Workspace</span><span className="crumb-slash">/</span><strong>Videos</strong></> : panel === 'socca' ? <><span>Workspace</span><span className="crumb-slash">/</span><strong>Socca</strong></> : panel === 'notes' ? <><span>Workspace</span><span className="crumb-slash">/</span><strong>Notes</strong></> : panel === 'i80' ? <><span>Workspace</span><span className="crumb-slash">/</span><strong>I-80 Things</strong></> : <><span>{session ? names[session.provider] || session.provider : 'Your workspace'}</span>{activeProject && <><span className="crumb-slash">/</span><strong>{activeProject.name}</strong></>}</>}</div></header>
-      {panel === 'videos' ? <Videos api={api} onAsk={ask} onQueue={onQueue} /> : panel === 'socca' ? <Socca api={api} /> : panel === 'notes' ? <NotesPanel notes={notes} setNotes={setNotes} api={api} onAsk={askNote} /> : panel === 'i80' ? <I80Things api={api} onAsk={ask} /> : <>
+      <header className="topbar"><button className="icon-button" aria-label="Toggle chat history" aria-expanded={sidebar} aria-controls="chat-sidebar" onClick={() => setSidebar(!sidebar)}><Icon name="menu" /></button><div className="breadcrumb">{panel !== 'chat' ? <><span>Workspace</span><span className="crumb-slash">/</span><strong>{tabs.find(tab => tab.id === panel)!.label}</strong></> : <><span>{session ? names[session.provider] || session.provider : 'Your workspace'}</span>{activeProject && <><span className="crumb-slash">/</span><strong>{activeProject.name}</strong></>}</>}</div></header>
+      {panel === 'physics' ? <Physics api={api} onAsk={ask} onQueue={onQueue} /> : panel === 'socca' ? <Socca api={api} /> : panel === 'sites' ? <Sites api={api} /> : panel === 'notes' ? <NotesPanel notes={notes} setNotes={setNotes} api={api} onAsk={askNote} /> : panel === 'i80' ? <I80Things api={api} onAsk={ask} /> : <>
       <div className={`conversation ${selected || showOutgoing ? 'has-chat' : ''}`} onScroll={event => { const pane = event.currentTarget; followOutput.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 100 }}>
         {!selected && !showOutgoing && <section className="starters" aria-label="Suggestions">
           {waiting > 0 && <button type="button" className="starter-alert" onClick={() => { const first = sessions.find(item => item.status === 'awaiting_approval'); if (first) { setSelected(first.id) } }}>{waiting === 1 ? 'A chat is waiting for your approval' : `${waiting} chats are waiting for your approval`} →</button>}
-          {queueReady > 0 && <button type="button" className="starter-alert" onClick={() => setPanel('videos')}>{queueReady} TikTok {queueReady === 1 ? 'clip' : 'clips'} waiting to post →</button>}
+          {queueReady > 0 && <button type="button" className="starter-alert" onClick={() => setPanel('physics')}>{queueReady} TikTok {queueReady === 1 ? 'clip' : 'clips'} waiting to post →</button>}
           <p className="eyebrow">START WITH{activeProject ? ` · ${activeProject.name.toUpperCase()}` : ''}</p>
           <div className="starter-grid">{projectStarters.map(item => <button type="button" key={item.label} onClick={() => { setDraft(item.text); document.getElementById('message')?.focus() }}><strong>{item.label}</strong><small>{item.text}</small></button>)}</div>
         </section>}
@@ -326,19 +338,13 @@ export default function App() {
       <div className="composer-area">{error && <div className="error composer-error" role="alert"><span>{error}</span><button className="text-button" onClick={() => setError('')}>Dismiss</button></div>}{connection !== 'Connected' && <div className="connection-banner">Reconnecting to your laptop. Work continues while this page is disconnected.<button className="text-button" onClick={() => setReload(r => r + 1)}>Retry</button></div>}<form className="composer" onSubmit={submit}><label className="sr-only" htmlFor="message">Message your coding agent</label><textarea id="message" value={draft} onChange={e => setDraft(e.target.value)} placeholder={selected ? 'Send a follow-up…' : 'Describe what you’d like to build…'} rows={3} onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); e.currentTarget.form?.requestSubmit() } }} /><div className="composer-bottom" onMouseDown={keepFocus}><button type="button" className="composer-picker icon-button" aria-label={`Choose project${activeProject ? `: ${activeProject.name}` : ''}`} title={activeProject?.path || 'Choose project'} aria-haspopup="dialog" onClick={() => setPicker('project')}><Icon name="folder" size={19} /></button><button type="button" className="composer-picker model-picker" aria-label={`Choose model: ${modelName(session?.model || model)}`} aria-haspopup="dialog" onClick={() => setPicker('model')}><Icon name="model" size={18} /><span>{modelName(session?.model || model)}</span></button><Dictation key={selected || "new"} onText={text => setDraft(current => `${current}${current ? " " : ""}${text}`)} /><div className="send-actions">{busy && selected && <button className="send-button stop" type="button" aria-label="Stop agent" onClick={() => void api(`/sessions/${selected}/stop`, { method: 'POST' }).catch(e => setError(e.message))}><span /></button>}{(!busy || !selected || draft.trim()) && <button className="send-button" type="submit" aria-label="Send message" onClick={() => document.getElementById('message')?.blur()} disabled={!draft.trim() || (!selected && (sending || !projectId || !providers.find(p => p.id === provider)?.available))}><Icon name="arrow" /></button>}</div></div></form><p className="composer-note">Runs on your laptop. Changes stay in your project.<span>⌘ / Ctrl + Enter to send</span></p></div>
       </>}
       <nav className="bottom-nav" aria-label="Workspace sections">
-        {([
-          { id: 'chat', label: 'Chat', icon: 'chat' },
-          { id: 'notes', label: 'Notes', icon: 'note' },
-          { id: 'socca', label: 'Socca', icon: 'ball' },
-          { id: 'videos', label: 'Videos', icon: 'video' },
-          { id: 'i80', label: 'I-80 Things', icon: 'road' },
-        ] as const).map(tab => <button
+        {tabs.map(tab => <button
           key={tab.id}
           type="button"
           className={`bottom-nav-item ${panel === tab.id ? 'is-active' : ''}`}
           aria-current={panel === tab.id ? 'page' : undefined}
           onClick={() => { setPanel(tab.id); setSidebar(false); setError('') }}
-        ><span className="nav-icon"><Icon name={tab.icon} size={21} />{(tab.id === 'chat' ? waiting : tab.id === 'videos' ? queueReady : 0) > 0 && <span className={`nav-badge${tab.id === 'chat' ? ' urgent' : ''}`} aria-label={tab.id === 'chat' ? `${waiting} awaiting approval` : `${queueReady} clips to post`}>{tab.id === 'chat' ? waiting : queueReady}</span>}</span><span>{tab.label}</span></button>)}
+        ><span className="nav-icon"><Icon name={tab.icon} size={21} />{(tab.id === 'chat' ? waiting : tab.id === 'physics' ? queueReady : 0) > 0 && <span className={`nav-badge${tab.id === 'chat' ? ' urgent' : ''}`} aria-label={tab.id === 'chat' ? `${waiting} awaiting approval` : `${queueReady} clips to post`}>{tab.id === 'chat' ? waiting : queueReady}</span>}</span><span>{tab.label}</span></button>)}
       </nav>
     </main>
     {deleteTarget && <PickerDialog title="Delete chat?" onClose={() => { if (!deleting) setDeleteTarget(null) }}><p>Delete “{deleteTarget.title}” from Agent City? If it is running, its agent will be stopped. Project files are kept.</p><div className="approval-actions"><button disabled={deleting} onClick={() => setDeleteTarget(null)}>Cancel</button><button className="primary" disabled={deleting} onClick={async () => { setDeleting(true); try { await api(`/sessions/${deleteTarget.id}`, { method: 'DELETE' }); setSessions(current => current.filter(item => item.id !== deleteTarget.id)); if (selected === deleteTarget.id) { setSelected(null); setSession(null); setEvents([]) } setDeleteTarget(null) } catch (error) { setError((error as Error).message); setDeleteTarget(null) } finally { setDeleting(false) } }}>{deleting ? 'Deleting…' : 'Delete chat'}</button></div></PickerDialog>}

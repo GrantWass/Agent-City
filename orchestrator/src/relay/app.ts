@@ -13,6 +13,7 @@ import { createCodex } from './codex.js';
 import { createClaude } from './claude.js';
 import { createOpenCode } from './opencode.js';
 import { registerI80 } from './i80.js';
+import { registerSites } from './sites.js';
 import { registerSocca } from './socca.js';
 import { registerTikTok } from './tiktok.js';
 import { createModels, installedCatalogs, type Catalogs } from './models.js';
@@ -28,7 +29,7 @@ async function executableAvailable(command: string) {
   return false;
 }
 export async function createRelayApp(options: {
-  dataDir?: string; logger?: boolean; i80Dir?: string; soccaDir?: string; tiktokDir?: string; soccaUrl?: string; soccaSpawn?: boolean;
+  dataDir?: string; logger?: boolean; i80Dir?: string; soccaDir?: string; tiktokDir?: string; readSites?: () => Promise<unknown>; soccaUrl?: string; soccaSpawn?: boolean;
   factory?: (provider: Provider, context: AdapterContext) => Adapter;
   available?: (command: string) => Promise<boolean>;
   catalogs?: Catalogs;
@@ -74,9 +75,10 @@ export async function createRelayApp(options: {
   ) }));
   app.get('/api/models', async () => models.list());
   app.get('/api/projects', async () => ({ projects }));
-  registerVideos(app, { projects: () => projects, soccaDir: options.soccaDir, tiktokDir: options.tiktokDir });
+  registerVideos(app, { soccaDir: options.soccaDir, tiktokDir: options.tiktokDir });
   registerI80(app, { i80Dir: options.i80Dir, projectPaths: () => projects.map(project => project.path) });
   registerSocca(app, { soccaDir: options.soccaDir, soccaUrl: options.soccaUrl, spawn: options.soccaSpawn, tiktokDir: options.tiktokDir });
+  registerSites(app, options.readSites);
   registerTikTok(app, { tiktokDir: options.tiktokDir, soccaDir: options.soccaDir, dataDir, now: options.now });
   app.post('/api/projects', async (request, reply) => {
     const body = z.object({ path: z.string().trim().min(1), name: z.string().trim().min(1).max(100).optional() }).parse(request.body);

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchVideoFile } from './saveVideo'
 import { CaptionBlock } from './CopyButton'
+import { SoccaCompare } from './SoccaCompare'
+import type { CompareState } from './SoccaCompare'
 
 // Phone panel for socca's goal comparison: pick each player's clip, trim it
 // with your thumb, pick the freeze frame, render on the laptop, save to
@@ -198,6 +200,8 @@ function PlayerCard({ goal, clip, api, jobs, track, cancel, refresh }: { goal: G
 
 export function Socca({ api }: { api: Api }) {
   const [state, setState] = useState<State | null>(null)
+  const [compareState, setCompareState] = useState<CompareState | null>(null)
+  const [mode, setMode] = useState<'goals' | 'compare'>(() => localStorage.getItem('socca-mode') === 'compare' ? 'compare' : 'goals')
   const [n, setN] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState<number | null>(null)
@@ -206,8 +210,8 @@ export function Socca({ api }: { api: Api }) {
   const trackRef = useRef<ReturnType<typeof useJobs>['track'] | null>(null)
   const load = useCallback(async () => {
     try {
-      const s = await api<State>('/socca/state')
-      setState(s); setError('')
+      const [s, c] = await Promise.all([api<State>('/socca/state'), api<CompareState>('/socca/comparisons')])
+      setState(s); setCompareState(c); setError('')
       setN(current => {
         if (current !== null) return current
         // the goal you were on, else the one after the last post, else the first not rendered
@@ -217,11 +221,17 @@ export function Socca({ api }: { api: Api }) {
         return s.goals.find(g => !g.output)?.n ?? s.goals[0]?.n ?? null
       })
       for (const [key, id] of Object.entries(s.jobs ?? {})) trackRef.current?.(key, id)
+      for (const [key, id] of Object.entries(c.jobs ?? {})) {
+        if (key.startsWith('compare:')) trackRef.current?.(key, id)
+        else if (key.startsWith('build:')) trackRef.current?.(`compare-build:${key.slice(6)}`, id)
+        else if (key.startsWith('suggest:')) trackRef.current?.(`compare-suggest:${key.slice(8)}`, id)
+      }
     } catch (e) { setError((e as Error).message) }
   }, [api])
   const { jobs, track, cancel } = useJobs(api, load)
   trackRef.current = track
   useEffect(() => { void load() }, [load])
+  useEffect(() => { localStorage.setItem('socca-mode', mode) }, [mode])
   useEffect(() => { setFile(null); setNotice(''); if (n !== null) localStorage.setItem(GOAL_KEY, String(n)) }, [n])
   const goal = state?.goals.find(g => g.n === n)
   const goalIndex = state?.goals.findIndex(g => g.n === n) ?? -1
@@ -260,12 +270,20 @@ export function Socca({ api }: { api: Api }) {
     }
   }
   const label = (g: Goal) => `Goal #${g.n}${g.n <= posted ? ' · posted' : g.output ? ' · rendered' : g.ready ? ' · ready to render' : ''}`
-  return <section className="socca-view" aria-label="Socca goal comparison">
+  return <section className="socca-view" aria-label="Socca">
     <div className="socca-content">
       <p className="eyebrow">SOCCA</p>
+      <div className="socca-modes" role="tablist" aria-label="Socca mode">
+        <button type="button" role="tab" aria-selected={mode === 'goals'} className={mode === 'goals' ? 'on' : ''}
+          onClick={() => setMode('goals')}>Goal comparison</button>
+        <button type="button" role="tab" aria-selected={mode === 'compare'} className={mode === 'compare' ? 'on' : ''}
+          onClick={() => setMode('compare')}>Moment comparison</button>
+      </div>
+      {error && <p className="error" role="alert">{error} <button type="button" className="text-button" onClick={() => void load()}>Retry</button></p>}
+      {mode === 'compare' ? <SoccaCompare api={api} state={compareState} jobs={jobs} track={track} cancel={cancel}
+        refresh={() => void load()} /> : <>
       <h1>Goal comparison</h1>
       <p className="muted">Trim each clip, choose a freeze frame, then render your comparison.</p>
-      {error && <p className="error" role="alert">{error} <button type="button" className="text-button" onClick={() => void load()}>Retry</button></p>}
       {!state && !error && <p className="muted" role="status">Starting Socca on your laptop…</p>}
       {state && state.goals.length === 0 && <p className="muted">No goals yet. Your comparisons will appear here when available.</p>}
       {state && state.goals.length > 0 && <div className="socca-goalbar">
@@ -297,6 +315,7 @@ export function Socca({ api }: { api: Api }) {
             <a href={`/api/videos/socca/file?file=${encodeURIComponent(goal.output.replace(/^\/out\//, ''))}&download=1`} download>Download to Files</a>
           </div>}
         </article>
+      </>}
       </>}
     </div>
   </section>

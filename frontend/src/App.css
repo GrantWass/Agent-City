@@ -129,3 +129,56 @@
 .i80-filter { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .i80-filter input { width: auto; padding: 0; }
 .post-log { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; background: #fff; border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
+
+/* Socca moment comparisons: same phone-first cards, multi-clip per side */
+.socca-modes{display:flex;gap:6px;background:#efeae0;border-radius:12px;padding:4px;margin:6px 0 10px}
+.socca-modes button{flex:1;min-height:40px;border:0;border-radius:9px;background:transparent;font-size:14px;color:#6d665b}
+.socca-modes button.on{background:#fdfcf9;color:#2b2620;font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.socca-pair-pick{flex-wrap:nowrap;align-items:center}
+.socca-pair-pick select{flex:1;min-width:0;min-height:44px;font-size:15px;border-radius:10px;padding:0 8px}
+.socca-moment{flex:1;min-width:0;width:100%;min-height:44px;font-size:16px;border-radius:10px;padding:0 10px}
+.socca-wide{width:100%;min-height:46px;border-radius:12px;margin-top:8px;font-size:15px}
+.socca-presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.socca-preset{min-height:32px;padding:4px 10px;border-radius:16px;font-size:12px;color:#5d564c}
+.socca-preset.on{background:#f5e7e1;border-color:#d7aa97;color:#a95439}
+.socca-resolve{margin-top:12px;border-top:1px solid #e8e3d9;padding-top:10px}
+.socca-resolve-side h3{font-size:14px;margin:8px 0 6px}
+.socca-game{padding:10px;border:1px solid #dcd6ca;border-radius:10px;width:100%;min-height:56px;margin-bottom:6px}
+.socca-game.on{border-color:#a95439;background:#fbf1ed}
+.socca-candidate.on{border-color:#a95439;background:#fbf1ed}
+.socca-compare-side .socca-hint{margin:2px 0 6px}
+.socca-compare-clips{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.socca-compare-clip{display:flex;gap:6px;align-items:stretch;border:1px solid #e8e3d9;border-radius:10px;padding:6px 8px;background:#faf8f4}
+.socca-compare-clip.on{border-color:#a95439;background:#fbf1ed}
+.socca-compare-clip-main{flex:1;text-align:left;border:0;background:transparent;display:flex;flex-direction:column;gap:2px;min-height:44px;padding:2px 4px}
+.socca-compare-clip-main small{color:#8f887c;font-size:11px}
+.socca-compare-clip-actions{display:flex;gap:4px;align-items:center}
+.socca-compare-clip-actions button{min-width:38px;min-height:38px;border-radius:9px;padding:0 6px;font-size:14px}
+.socca-new-compare h2{font-size:16px}
+.socca-goalbar select{min-height:44px;font-size:16px}
+.socca-suggestions{margin-top:10px;padding-top:8px;border-top:1px dashed #e2dccf}
+.socca-suggestions .socca-compare-clip-main{cursor:default}
+.socca-suggestions .socca-compare-clip-actions button{min-width:52px;font-size:13px}
+
+/* Sites: visitors and Google clicks per website */
+.site-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 20px; margin-top: 20px; align-items: start; }
+.site-grid.is-busy { opacity: .6; }
+.site-card { background: #fdfcf9; border-color: var(--line); }
+.site-card h2 { font-size: 20px; margin-bottom: 14px; }
+.site-card h2 a { color: inherit; }
+.site-daily { margin-bottom: 22px; }
+.site-daily p { margin: 0; }
+.site-title { font-size: 13px; color: #6d665b; }
+.site-total { font-size: 32px; line-height: 1.2; font-weight: 600; }
+.site-note, .site-readout, .site-axis { font-size: 12px; color: #6d665b; }
+.site-readout { margin-top: 10px !important; text-align: right; }
+.site-bars { display: flex; height: 72px; border-bottom: 1px solid #dcd6ca; touch-action: pan-y; }
+.site-bars > span { flex: 1; display: flex; align-items: flex-end; padding: 0 1px; }
+.site-bars i { width: 100%; max-width: 24px; margin: 0 auto; border-radius: 3px 3px 0 0; background: var(--accent); }
+.site-bars > span.on { background: #f0eee7; }
+.site-bars > span.on i { background: #8f4a31; }
+.site-axis { display: flex; justify-content: space-between; margin-top: 4px !important; }
+.site-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 16px; }
+.site-table th { text-align: left; font-weight: 600; }
+.site-table th, .site-table td { padding: 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.site-table :is(th, td):not(:first-child) { text-align: right; padding-left: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }

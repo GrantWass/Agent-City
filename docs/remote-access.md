@@ -53,14 +53,14 @@ All three native adapters translate output into common text, tool activity, appr
 
 References: [Apple home-screen web apps](https://support.apple.com/en-az/guide/iphone/iphea86e5236/26/ios/26), [Web Speech synthesis](https://developer.mozilla.org/en-US/docs/Web/API/SpeechSynthesis).
 
-## Videos from Socca and other projects
+## Physics clips and site numbers
 
-Open **Videos** in Agent City's navigation to play or download renders on your phone. Socca's `out` folder is discovered at `~/Documents/GitHub/studio/apps/socca` (override the project location with `SOCCA_DIR`). Other projects added to Agent City contribute videos from their own `out` folders, including subfolders up to five levels deep. MP4, MOV, M4V, and WebM files are listed newest first; actual playback depends on the phone's codec support. Empty files and symlinks are skipped. Wait for a render to finish before downloading it.
+Open **Physics** to see the weekly loop's posting queue and every render in `~/Documents/GitHub/studio/apps/physics/out`, subfolders included (override the project location with `TIKTOK_DIR`). Empty files and symlinks are skipped. Labels use saved render titles, scenes, and variants when available, otherwise the filename. Socca's renders are in the **Socca** tab (`SOCCA_DIR` overrides its location).
 
-The list refreshes every 15 seconds while visible, or immediately with **Refresh**. **Save to Photos** is the primary action on browsers with file sharing. Tap it to load the video; the share sheet opens immediately if the browser still permits it, otherwise tap **Save to Photos — ready**. Choose **Save Video** in the iPhone share sheet. The app cannot select that destination or verify that Photos saved it. Under **More options**, **Download to Files** saves a file and **Open video** opens browser playback. Preparing loads the video into memory; use Download to Files for large videos. Transfers use your existing private Agent City connection and require the laptop to stay awake. No separate Socca server is needed.
-
-TikTok renders are also discovered automatically from `~/Documents/GitHub/studio/apps/physics/out` (override the project location with `TIKTOK_DIR`). Filter by project in Videos. Labels use saved render titles, scenes, and variants when available; Socca uses saved captions or its current player selection, with the label source displayed. Filename-based labels identify races, softness comparisons, ring escapes, and melody simulations. Files are not renamed.
+The list refreshes every 15 seconds while visible, or immediately with **Refresh**. **Save to Photos** is the primary action on browsers with file sharing. Tap it to load the video; the share sheet opens immediately if the browser still permits it, otherwise tap **Save to Photos — ready**. Choose **Save Video** in the iPhone share sheet. The app cannot select that destination or verify that Photos saved it. Under **More options**, **Download to Files** saves a file and **Open video** opens browser playback. Preparing loads the video into memory; use Download to Files for large videos.
 
 **Delete from computer** opens a confirmation naming the exact video. Confirming permanently removes that video only; captions, metadata, and source footage remain. Download first to keep a copy. The server rejects deletion if the file has changed since it was listed; refresh and review it again.
 
 Videos show cached JPEG thumbnails selected from their opening frames. Transfers always use the original video at full quality. Save to Photos shows transfer percentage once download begins. Actual transfer speed depends on the phone/laptop connection.
+
+**Sites** shows visitors (Vercel Web Analytics) and Google clicks for every site in `studio/posting/accounts.toml`, read on the laptop with `crosspost sites` and remembered for an hour.

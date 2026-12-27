@@ -6,14 +6,13 @@ import { PostQueue } from './PostQueue'
 import type { QueueState } from './PostQueue'
 
 type Reference = { name: string; label: string; url: string }
-type Video = { caption?: string; references?: Reference[]; title: string; purpose: string; detail: string; labelSource: string; version: string; source: string; project: string; name: string; file: string; bytes: number; updatedAt: string; url: string }
-/** Backups and side-by-sides in the tiktok repo's out folder share names with the clips to post. */
-const notForPosting = (video: Video) => video.source !== 'tiktok' ? '' : video.file.startsWith('replaced-') ? 'OLD VERSION · DON’T POST' : video.file.startsWith('looks-') ? 'STYLE SAMPLE · DON’T POST' : video.file.startsWith('review-') ? 'COMPARISON · DON’T POST' : ''
-export function Videos({ api, onAsk, onQueue }: { api: <T,>(path: string, init?: RequestInit) => Promise<T>; onAsk: (text: string, project?: string) => void; onQueue?: (state: QueueState) => void }) {
+type Video = { caption?: string; references?: Reference[]; title: string; purpose: string; detail: string; labelSource: string; version: string; name: string; file: string; bytes: number; updatedAt: string; url: string }
+/** Backups and side-by-sides in the physics repo's out folder share names with the clips to post. */
+const notForPosting = (video: Video) => video.file.startsWith('replaced-') ? 'OLD VERSION · DON’T POST' : video.file.startsWith('looks-') ? 'STYLE SAMPLE · DON’T POST' : video.file.startsWith('review-') ? 'COMPARISON · DON’T POST' : ''
+export function Physics({ api, onAsk, onQueue }: { api: <T,>(path: string, init?: RequestInit) => Promise<T>; onAsk: (text: string, project?: string) => void; onQueue?: (state: QueueState) => void }) {
   const [deleteTarget, setDeleteTarget] = useState<Video | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState('')
-  const [filter, setFilter] = useState('all')
   const [comparing, setComparing] = useState<string | null>(null)
   const [videos, setVideos] = useState<Video[]>([])
   const [error, setError] = useState('')
@@ -73,22 +72,21 @@ export function Videos({ api, onAsk, onQueue }: { api: <T,>(path: string, init?:
     try { setError(''); setSaveNotice(''); await navigator.share({ files: [prepared.file] }); setSaveNotice('Share sheet closed. If you chose Save Video, check Photos for your video.') }
     catch (e) { if ((e as Error).name !== 'AbortError') setError((e as Error).message) }
   }
-  return <section className="videos-view" aria-label="Videos">
+  return <section className="videos-view" aria-label="Physics">
     <PostQueue api={api} onAsk={onAsk} onChange={onQueue} />
-    <div className="videos-heading"><div><p className="eyebrow">YOUR VIDEOS</p><h1>From laptop to phone</h1></div><button onClick={() => setRevision(value => value + 1)}>Refresh</button></div>
-    <p className="muted">Socca, TikTok, and videos from your projects’ out folders appear here automatically. Keep your laptop connected.</p>
+    <div className="videos-heading"><div><p className="eyebrow">RENDERS</p><h1>Every physics clip</h1></div><button onClick={() => setRevision(value => value + 1)}>Refresh</button></div>
+    <p className="muted">New renders appear here automatically while your laptop is connected.</p>
     <p className="muted">Tap Save to Photos, then choose Save Video in the iPhone share sheet. If the video needs time to load, tap again when it’s ready.</p>
     {error && <p className="error" role="alert">{error}</p>}
     {saveNotice && <p role="status">{saveNotice}</p>}
     {loading && <p role="status">Loading videos…</p>}
-    {!loading && !videos.length && !error && <p>No videos yet. Render a Socca video, or add a project with videos in its out folder.</p>}
-    <label>Project <select value={filter} onChange={event => setFilter(event.target.value)}><option value="all">All projects</option>{Array.from(new Map(videos.map(video => [video.source, video.project]))).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
-    <div className="video-grid">{videos.filter(video => filter === 'all' || video.source === filter).map(video => <article className={`video-card${comparing === video.url ? ' comparing' : ''}`} key={video.url}>
+    {!loading && !videos.length && !error && <p>No renders yet.</p>}
+    <div className="video-grid">{videos.map(video => <article className={`video-card${comparing === video.url ? ' comparing' : ''}`} key={video.url}>
       {comparing === video.url && video.references?.length
         ? <Compare video={video} references={video.references} />
         : <video controls playsInline preload="none" poster={`${video.url.replace("/file?", "/thumbnail?")}&version=${encodeURIComponent(video.version)}`} src={video.url} aria-label={video.title} />}
       {!!video.references?.length && <button className="video-compare-toggle" onClick={() => setComparing(current => current === video.url ? null : video.url)}>{comparing === video.url ? 'Hide reference' : 'Compare with reference'}</button>}
-      <p className="eyebrow">{notForPosting(video) || video.purpose}</p><h2>{video.title}</h2>{notForPosting(video) && <p className="post-song">The clips to post, with their captions, are under Ready to post at the top.</p>}<p>{video.detail}</p><p className="muted">{video.file} · {video.labelSource}</p><p className="muted">{video.project} · {(video.bytes / 1024 / 1024).toFixed(1)} MB · {new Date(video.updatedAt).toLocaleDateString()}</p>
+      <p className="eyebrow">{notForPosting(video) || video.purpose}</p><h2>{video.title}</h2>{notForPosting(video) && <p className="post-song">The clips to post, with their captions, are under Ready to post at the top.</p>}<p>{video.detail}</p><p className="muted">{video.file} · {video.labelSource}</p><p className="muted">{(video.bytes / 1024 / 1024).toFixed(1)} MB · {new Date(video.updatedAt).toLocaleDateString()}</p>
       {!notForPosting(video) && <CaptionBlock caption={video.caption} />}
       <div className="video-save">
         {canShareFiles ? <>
@@ -105,7 +103,7 @@ export function Videos({ api, onAsk, onQueue }: { api: <T,>(path: string, init?:
       </details>
     </article>)}</div>
     {deleteTarget && <PickerDialog title="Delete video from computer?" onClose={() => { if (!deleting) setDeleteTarget(null) }}>
-      <p><strong>{deleteTarget.title}</strong></p><p>{deleteTarget.project} / {deleteTarget.file}</p>
+      <p><strong>{deleteTarget.title}</strong></p><p>{deleteTarget.file}</p>
       <p>This permanently deletes this video from your computer and frees {(deleteTarget.bytes / 1024 / 1024).toFixed(1)} MB. Download a copy first if you want to keep it. Captions and source footage stay on your computer.</p>
       {deleteError && <p className="error" role="alert">{deleteError}</p>}
       <div className="video-actions"><button disabled={deleting} onClick={() => setDeleteTarget(null)}>Cancel</button><button disabled={deleting} onClick={() => void remove()}>{deleting ? 'Deleting…' : 'Permanently delete video'}</button></div>

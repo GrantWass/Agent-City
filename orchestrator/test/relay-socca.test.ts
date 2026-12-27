@@ -21,8 +21,12 @@ async function fakeSocca() {
       seen.push({ method: req.method ?? '', url: req.url ?? '', body });
       const json = (status: number, value: unknown) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
       if (req.url === '/api/state') return json(200, { ok: true, goals: [{ n: 14 }] });
+      if (req.url === '/api/comparisons') return json(200, { ok: true, comparisons: [{ id: 'ronaldo-vs-messi-first-ucl-hat-trick' }], selected: 'ronaldo-vs-messi-first-ucl-hat-trick', moment_presets: ['first UCL hat-trick'] });
       if (req.url === '/api/job/abc') return json(200, { ok: true, status: 'running', message: 'downloading…' });
       if (req.method === 'POST' && req.url === '/api/trim') return json(200, { ok: true });
+      if (req.method === 'POST' && req.url === '/api/compare/resolve') return json(200, { ok: true, job: 'abc' });
+      if (req.method === 'POST' && req.url === '/api/compare/suggest') return json(200, { ok: true, job: 'abc' });
+      if (req.method === 'POST' && req.url === '/api/compare/build') return json(200, { ok: true, job: 'abc' });
       if (req.method === 'POST' && req.url === '/api/build') return json(400, { ok: false, error: 'missing footage for yamal goal #14' });
       if (req.url === '/media/clip.mp4') {
         const range = /bytes=(\d+)-(\d+)/.exec(req.headers.range ?? '');
@@ -54,6 +58,12 @@ it('forwards the whitelisted socca routes and passes errors through', async () =
   const socca = await fakeSocca();
   const app = await relay(socca.url);
   expect((await app.inject('/api/socca/state')).json().goals).toEqual([{ n: 14 }]);
+  expect((await app.inject('/api/socca/comparisons')).json().comparisons[0].id).toBe('ronaldo-vs-messi-first-ucl-hat-trick');
+  const resolve = await app.inject({ method: 'POST', url: '/api/socca/compare-resolve', payload: { players: ['ronaldo', 'messi'], query: 'first UCL hat-trick' } });
+  expect(resolve.statusCode).toBe(200);
+  expect(JSON.parse(socca.seen.find(r => r.url === '/api/compare/resolve')!.body)).toEqual({ players: ['ronaldo', 'messi'], query: 'first UCL hat-trick' });
+  expect((await app.inject({ method: 'POST', url: '/api/socca/compare-suggest', payload: { id: 'x', player: 'messi' } })).statusCode).toBe(200);
+  expect((await app.inject({ method: 'POST', url: '/api/socca/compare-build', payload: { id: 'x' } })).statusCode).toBe(200);
   expect((await app.inject('/api/socca/job/abc')).json().message).toBe('downloading…');
   const trim = await app.inject({ method: 'POST', url: '/api/socca/trim', payload: { n: 14, player: 'yamal', in: 3, out: 12 } });
   expect(trim.statusCode).toBe(200);
@@ -61,8 +71,9 @@ it('forwards the whitelisted socca routes and passes errors through', async () =
   const build = await app.inject({ method: 'POST', url: '/api/socca/build', payload: { n: 14 } });
   expect(build.statusCode).toBe(400);
   expect(build.json().error).toContain('missing footage');
-  // not exposed: posting to TikTok, connecting accounts, imports
-  for (const action of ['post', 'tiktok', 'import', 'match']) {
+  // not exposed: posting to TikTok, connecting accounts, imports, match reels,
+  // or comparison routes that aren't on the phone whitelist
+  for (const action of ['post', 'tiktok', 'import', 'match', 'compare-post', 'compare-analyse']) {
     expect((await app.inject({ method: 'POST', url: `/api/socca/${action}`, payload: {} })).statusCode).toBe(404);
   }
   expect(socca.seen.some(r => r.url.includes('tiktok') || r.url.includes('post'))).toBe(false);

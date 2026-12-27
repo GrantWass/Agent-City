@@ -1,27 +1,29 @@
 import { afterEach, expect, it } from 'vitest';
-import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { createRelayApp } from '../src/relay/app.js';
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn(); });
-it('discovers renders, streams byte ranges, downloads, and confines access to output folders', async () => {
+it('lists physics renders, streams byte ranges, downloads, deletes, and confines access to output folders', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'videos-test-'));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const physics = path.join(dir, 'physics');
   const socca = path.join(dir, 'socca');
+  await mkdir(path.join(physics, 'out/week01'), { recursive: true });
   await mkdir(path.join(socca, 'out'), { recursive: true });
-  await writeFile(path.join(socca, 'out/goal_001.mp4'), '0123456789');
-  await writeFile(path.join(socca, 'out/goal_001.txt'), 'Whose goal was better? 1 or 2 👇\n\n#lamineyamal #mbappe\n');
-  await writeFile(path.join(socca, 'private.mp4'), 'secret');
-  await mkdir(path.join(socca, 'data'));
-  await writeFile(path.join(socca, 'data/goals.json'), JSON.stringify({ selection: ['yamal', 'mbappe'], players: { yamal: { display: 'Lamine Yamal' }, mbappe: { display: 'Kylian Mbappé' } }, padding: ' '.repeat(300000) }));
-  await writeFile(path.join(socca, 'out/unfinished.mp4'), '');
-  await symlink(path.join(socca, 'private.mp4'), path.join(socca, 'out/escape.mp4'));
-  const app = await createRelayApp({ dataDir: path.join(dir, 'state'), soccaDir: socca, tiktokDir: path.join(dir, 'tiktok'), logger: false });
+  await writeFile(path.join(physics, 'out/week01/slammer.mp4'), '0123456789');
+  await writeFile(path.join(physics, 'out/week01/slammer.json'), JSON.stringify({ title: 'Every Hit Makes Another Ball', scene: 'slammer', variant: '35s_full' }));
+  await writeFile(path.join(physics, 'out/week01/slammer.txt'), 'How many balls?\n\n#physics\n');
+  await writeFile(path.join(physics, 'private.mp4'), 'secret');
+  await writeFile(path.join(physics, 'out/unfinished.mp4'), '');
+  await symlink(path.join(physics, 'private.mp4'), path.join(physics, 'out/escape.mp4'));
+  await writeFile(path.join(socca, 'out/goal_001.mp4'), 'goal');
+  const app = await createRelayApp({ dataDir: path.join(dir, 'state'), soccaDir: socca, tiktokDir: physics, logger: false });
   cleanup.push(() => app.close());
   const list = (await app.inject('/api/videos')).json().videos;
-  expect(list.map((v: { name: string }) => v.name)).toEqual(['goal_001.mp4']);
-  const url = list[0].url;
+  expect(list).toEqual([expect.objectContaining({ name: 'slammer.mp4', title: 'Every Hit Makes Another Ball', purpose: 'Physics simulation', detail: 'Slammer · 35s Full', caption: 'How many balls?\n\n#physics' })]);
+  const [{ url, version }] = list;
   const partial = await app.inject({ url, headers: { range: 'bytes=2-5' } });
   expect(partial.statusCode).toBe(206);
   expect(partial.body).toBe('2345');
@@ -33,41 +35,20 @@ it('discovers renders, streams byte ranges, downloads, and confines access to ou
   expect(download.body).toBe('0123456789');
   expect(download.headers['content-disposition']).toContain('attachment');
   for (const file of ['../private.mp4', 'escape.mp4', '/etc/passwd', 'missing.mp4']) {
-    expect((await app.inject(`/api/videos/socca/file?file=${encodeURIComponent(file)}`)).statusCode).toBe(404);
+    const target = `/api/videos/physics/file?file=${encodeURIComponent(file)}`;
+    expect((await app.inject(target)).statusCode).toBe(404);
+    expect((await app.inject({ method: 'DELETE', url: target, payload: { version } })).statusCode).toBe(404);
   }
   expect((await app.inject('/api/videos/unknown/file?file=goal_001.mp4')).statusCode).toBe(404);
-  const other = path.join(dir, 'other');
-  await mkdir(path.join(other, 'out/nested'), { recursive: true });
-  await writeFile(path.join(other, 'out/nested/clip.webm'), 'another video');
-  await app.inject({ method: 'POST', url: '/api/projects', payload: { path: other } });
-  expect((await app.inject('/api/videos')).json().videos).toHaveLength(2);
-  await writeFile(path.join(socca, 'out/goal_002.mp4'), 'new render');
-  expect((await app.inject('/api/videos')).json().videos).toHaveLength(3);
-  const tiktok = path.join(dir, 'tiktok/out/week01');
-  await mkdir(tiktok, { recursive: true });
-  await writeFile(path.join(tiktok, 'slammer.mp4'), 'simulation');
-  await writeFile(path.join(tiktok, 'slammer.json'), JSON.stringify({ title: 'Every Hit Makes Another Ball', scene: 'slammer', variant: '35s_full' }));
-  const all = (await app.inject('/api/videos')).json().videos;
-  const simulation = all.find((v: { source: string }) => v.source === 'tiktok');
-  expect(simulation.title).toBe('Every Hit Makes Another Ball');
-  expect(simulation.detail).toContain('35s Full');
-  expect(simulation.purpose).toBe('Physics simulation');
-  const current = all.find((v: { name: string }) => v.name === 'goal_001.mp4');
-  expect(current.purpose).toBe('Football goal comparison');
-  expect(current.title).toBe('Lamine Yamal vs Kylian Mbappé · Goal #1');
-  expect(current.labelSource).toBe('Current Socca selection');
-  expect(current.caption).toBe('Whose goal was better? 1 or 2 👇\n\n#lamineyamal #mbappe');
-  expect(simulation.caption).toBe('');
+  // The Socca panel plays its own renders here, but they can't be deleted.
+  const goal = '/api/videos/socca/file?file=goal_001.mp4';
+  expect((await app.inject({ method: 'DELETE', url: goal, payload: { version } })).statusCode).toBe(404);
+  expect((await app.inject(goal)).body).toBe('goal');
   expect((await app.inject({ method: 'DELETE', url, payload: { version: 'stale' } })).statusCode).toBe(409);
   expect((await app.inject({ method: 'DELETE', url })).statusCode).toBe(400);
-  for (const file of ['../private.mp4', 'escape.mp4']) {
-    expect((await app.inject({ method: 'DELETE', url: `/api/videos/socca/file?file=${encodeURIComponent(file)}`, payload: { version: current.version } })).statusCode).toBe(404);
-  }
-  expect((await app.inject({ method: 'DELETE', url: simulation.url, payload: { version: simulation.version } })).statusCode).toBe(204);
-  expect((await app.inject(simulation.url)).statusCode).toBe(404);
-  expect(JSON.parse(await (await import('node:fs/promises')).readFile(path.join(tiktok, 'slammer.json'), 'utf8')).title).toBe('Every Hit Makes Another Ball');
-  expect((await app.inject({ method: 'DELETE', url, payload: { version: current.version } })).statusCode).toBe(204);
+  expect((await app.inject({ method: 'DELETE', url, payload: { version } })).statusCode).toBe(204);
   expect((await app.inject(url)).statusCode).toBe(404);
+  await access(path.join(physics, 'out/week01/slammer.json'));
 });
 it('does not allow thumbnail or video requests outside video output folders', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'video-boundaries-'));
@@ -100,6 +81,6 @@ it('pairs TikTok renders with reference clips and serves only listed references'
   expect(ref.statusCode).toBe(206);
   expect(ref.body).toBe('reference');
   for (const file of ['notes.mp4', 'mc_5.mp4', '../../secret.mp4', 'missing.mp4']) {
-    expect((await app.inject(`/api/videos/tiktok/reference?file=${encodeURIComponent(file)}`)).statusCode).toBe(404);
+    expect((await app.inject(`/api/videos/physics/reference?file=${encodeURIComponent(file)}`)).statusCode).toBe(404);
   }
 });

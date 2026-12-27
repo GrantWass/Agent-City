@@ -1,4 +1,4 @@
-// Shared by the Videos and Socca panels: pull a render from the laptop into a
+// Shared by the Physics and Socca panels: pull a render from the laptop into a
 // File the iPhone share sheet can save to Photos (iOS often ignores
 // attachment downloads for video, so a download link alone isn't enough).
 // A dropped connection (the phone switching to TikTok, a weak signal) picks up

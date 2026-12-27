@@ -10,11 +10,25 @@ import { physicsRepo, soccaRepo } from './apps.js';
 // The phone's Socca panel drives socca's own local server (`socca ui`, bound to
 // 127.0.0.1) through the relay: search, download, trim and render all stay on
 // the laptop. Only the routes below pass through. TikTok connect/post, imports
-// and the match tools are not exposed, and files are limited to footage,
-// phone previews and renders.
+// and the match-reel tools are not exposed, and files are limited to footage,
+// phone previews and renders. Moment comparisons ("first UCL hat-trick vs...")
+// need game resolution, multi-clip capture and builds, so those routes are
+// whitelisted too — still no posting.
 const POSTS: Record<string, string> = {
   search: '/api/search', use: '/api/use', trim: '/api/trim', build: '/api/build',
   scrub: '/api/scrub', freeze: '/api/freeze', cancel: '/api/job/cancel',
+  'compare-resolve': '/api/compare/resolve',
+  'compare-create': '/api/compare/create',
+  'compare-select': '/api/compare/select',
+  'compare-update': '/api/compare/update',
+  'compare-delete': '/api/compare/delete',
+  'compare-find-video': '/api/compare/find-video',
+  'compare-use-video': '/api/compare/use-video',
+  'compare-clip': '/api/compare/clip',
+  'compare-clip-delete': '/api/compare/clip-delete',
+  'compare-clip-move': '/api/compare/clip-move',
+  'compare-suggest': '/api/compare/suggest',
+  'compare-build': '/api/compare/build',
 };
 const FILE_ROOTS = ['/media/', '/out/', '/.work/scrub/'];
 const VIDEO = /\.(mp4|m4v|mov|webm)$/i;
@@ -109,6 +123,7 @@ export function registerSocca(app: FastifyInstance, options: { soccaDir?: string
 
   // + `posted`: the last goal on TikTok, so the phone opens on the next one
   app.get('/api/socca/state', async () => ({ ...(await forward('GET', '/api/state') as object), posted: await postedGoal(tiktokDir) }));
+  app.get('/api/socca/comparisons', async () => forward('GET', '/api/comparisons'));
   app.get<{ Params: { id: string } }>('/api/socca/job/:id', async request => {
     const id = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).parse(request.params.id);
     return forward('GET', `/api/job/${id}`);
