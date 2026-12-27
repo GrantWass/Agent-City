@@ -131,7 +131,7 @@ async function siteDetails(repo: string) {
   const envSite = envFile.match(/^\s*NEXT_PUBLIC_SITE_URL\s*=\s*["']?([^"'\s]+)/m)?.[1];
   const configured = process.env.I80THINGS_SITE_URL || process.env.NEXT_PUBLIC_SITE_URL || envSite;
   const declared = siteFile.match(/url:\s*\(process\.env\.NEXT_PUBLIC_SITE_URL\s*\|\|\s*["']([^"']+)["']/)?.[1];
-  const url = (configured || (declared && declared !== 'https://i80things.com' ? declared : '') || 'https://i80things.vercel.app').replace(/\/$/, '');
+  const url = (configured || (declared && declared !== 'https://i80things.com' ? declared : '') || 'https://www.i80things.com').replace(/\/$/, '');
   const instagramUrl = siteFile.match(/instagramUrl:\s*["']([^"']+)["']/)?.[1]
     || `https://www.instagram.com/${siteFile.match(/instagram:\s*["']([^"']+)["']/)?.[1] || 'i80.things'}/`;
   return { url, instagramUrl };
@@ -360,7 +360,7 @@ export function registerI80(app: FastifyInstance, options: { i80Dir?: string; pr
     if (!repo) return {
       configured: false,
       repo: null,
-      site: 'https://i80things.vercel.app',
+      site: 'https://www.i80things.com',
       instagramUrl: 'https://www.instagram.com/i80.things/',
       posts: [],
     };
