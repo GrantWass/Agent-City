@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { INTEGRATIONS_DIR, MCP_SERVERS_DIR } from "./roster.js";
+const INTEGRATIONS_DIR = path.resolve(import.meta.dirname, "../integrations");
+const MCP_SERVERS_DIR = path.resolve(import.meta.dirname, "../mcp-servers");
 import { DEFAULT_CDP_ENDPOINT, type McpServerSpec } from "./mcp.js";
 
 export interface ToolServerOption {

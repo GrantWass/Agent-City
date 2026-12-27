@@ -1,3 +1,4 @@
-// Minimal service worker: no offline caching yet, just enough to satisfy
-// browser install criteria for "Add to Home Screen" on the phone.
+// Network-only: never cache authenticated responses or agent output.
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 self.addEventListener("fetch", () => {});

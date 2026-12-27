@@ -18,6 +18,13 @@ import { z } from "zod";
  *
  * Cost Explorer bills $0.01 per request, so tools that hit it say so and the
  * defaults are one call each.
+ *
+ * Project attribution needs the 'project' cost-allocation tag activated in the
+ * Billing console. Until then Cost Explorer returns every line untagged (seen
+ * live: all spend under `project$` empty despite the tag existing on EC2), so
+ * get_aws_cost_by_project falls back to a region-by-service breakdown plus the
+ * known region-to-project map, and get_ec2_inventory reports live boxes with
+ * their tag values so ownership stays answerable without tags.
  */
 
 const exec = promisify(execFile);
@@ -115,37 +122,41 @@ function renderBreakdown(rows, { limit = 15, label = "service" } = {}) {
 }
 
 /**
- * Project attribution via the 'project' cost-allocation tag. Every resource in
- * the account carries one (whales and skeptic deliberately share the value
- * "whales+skeptic" — they run on the same box). Costs only flow into tagged
- * groups after the tag is activated in the Billing console, and only for costs
- * incurred after activation; before that lines land in "(untagged)".
+ * Project attribution via the 'project' cost-allocation tag. Costs only flow
+ * into tagged groups after the tag is activated in the Billing console, and
+ * only for costs incurred after activation; before that lines land in
+ * "(untagged)" — when everything is untagged, get_aws_cost_by_project says so
+ * and falls back to the region map below instead of pretending.
  *
- * PROJECTS below documents who owns what, so `list_aws_projects` can answer
- * ownership questions and the agent can spot untagged resources that need a tag.
+ * PROJECTS documents who owns what (specs verified live via describe-instances
+ * / describe-volumes 2026-09-22), so `list_aws_projects` can answer ownership
+ * questions and the agent can spot untagged resources that need a tag.
+ * Region hints for the untagged fallback: eu-west-2 is the skeptic box,
+ * us-east-2 is the KalshiQuant box (the website-cms database also lives here),
+ * us-east-1 is the goal-trigger box (shared data buckets live here too).
  */
 const PROJECTS = [
   {
     name: "goal-trigger",
     resources:
-      "i-0e4262e7cecfbe1d3 t4g.nano running in us-east-1 with an 8GB gp3 root volume",
-    monthly: "~$3.50",
+      "i-0e4262e7cecfbe1d3 t4g.nano running in us-east-1b with an 8GB gp3 root volume",
+    monthly: "~$4",
   },
   {
     name: "KalshiQuant",
     resources:
-      "i-03886b305fda0d635 t4g.nano running in us-east-2 with a 12GB volume and an " +
-      "attached Elastic IP (3.148.19.52); kalshiquant-digest S3 bucket",
-    monthly: "~$5",
+      "i-03886b305fda0d635 t4g.medium running in us-east-2c with a 16GB gp3 " +
+      "volume (no Elastic IP attached); kalshiquant-digest S3 bucket",
+    monthly: "~$16",
   },
   {
-    name: "whales+skeptic",
+    name: "skeptic",
     resources:
-      "SHARED box i-092504c9348547b24 'whale-tracker' t4g.small in eu-west-2 (built " +
-      "as the skeptic collector — key skeptic-london, SG skeptic-collector-ssh — both " +
-      "projects run on it); skeptic-collector-storage bucket (eu-west-2, 15GB); " +
+      "i-092504c9348547b24 t4g.medium running in eu-west-2a with a 50GB gp3 " +
+      "root volume (key skeptic-london, SG skeptic-collector-ssh); " +
+      "skeptic-collector-storage bucket (eu-west-2, 15GB); " +
       "skeptic-data-343218211140 bucket (us-east-1, 290GB)",
-    monthly: "~$14",
+    monthly: "~$22 steady-state (September burn is far higher — CPU burst credits plus S3 egress, see get_aws_costs)",
   },
   {
     name: "website-cms",
@@ -180,7 +191,7 @@ const PROJECTS = [
   },
 ];
 
-const server = new McpServer({ name: "aws-cost", version: "0.3.0" });
+const server = new McpServer({ name: "aws-cost", version: "0.4.0" });
 
 server.tool(
   "get_aws_costs",
@@ -433,18 +444,181 @@ server.tool(
   }
 );
 
+/** Rough region-to-project map used only while the cost-allocation tag is off. */
+const REGION_PROJECT_HINT = {
+  "eu-west-2": "skeptic box + collector bucket",
+  "us-east-2": "mostly KalshiQuant (website-cms database also here)",
+  "us-east-1": "mostly goal-trigger (shared data buckets also here)",
+};
+
+/** Friendly names for the services worth drilling into by usage type. */
+const SERVICE_VALUES = {
+  "ec2-compute": "Amazon Elastic Compute Cloud - Compute",
+  "ec2-other": "EC2 - Other",
+  s3: "Amazon Simple Storage Service",
+  vpc: "Amazon Virtual Private Cloud",
+  rds: "Amazon Relational Database Service",
+  lambda: "AWS Lambda",
+  "api-gateway": "Amazon API Gateway",
+  secrets: "AWS Secrets Manager",
+  ecr: "Amazon EC2 Container Registry (ECR)",
+  dynamodb: "Amazon DynamoDB",
+};
+
 server.tool(
   "get_aws_cost_by_project",
-  "AWS spend attributed to each project via the 'project' cost-allocation tag " +
-    "(goal-trigger, KalshiQuant, whales+skeptic, website-cms, nn, travel-map, " +
-    "ultron, weather), with the top services inside each project. Costs incurred " +
-    "before the tag was activated, or on untagged resources, appear under " +
-    "'(untagged)'. Use this for 'how much is each project costing'. Each call " +
-    "costs $0.01 in Cost Explorer charges.",
+  "AWS spend attributed to each project (goal-trigger, KalshiQuant, skeptic, " +
+    "website-cms, nn, travel-map, ultron, weather), with the top services inside " +
+    "each project. Uses the 'project' cost-allocation tag, which must be " +
+    "activated in the Billing console — while everything reports '(untagged)' " +
+    "this falls back to a region-by-service breakdown with the known " +
+    "region-to-project map so the call still answers. One Cost Explorer call " +
+    "when tags work, two while they don't ($0.01 each).",
   {
     days: z.number().optional().describe("How many days back to look (default 30, max 365)"),
   },
   async ({ days }) => {
+    const { start, end, days: span } = windowFor(days);
+    const base = [
+      "ce",
+      "get-cost-and-usage",
+      "--time-period",
+      `Start=${start},End=${end}`,
+      "--granularity",
+      "MONTHLY",
+      "--metrics",
+      "UnblendedCost",
+    ];
+    try {
+      const response = await aws([
+        ...base,
+        "--group-by",
+        // Cost Explorer allows at most two group-by dimensions per call; the
+        // allocation tag plus service is the pair that answers project questions.
+        "Type=TAG,Key=project Type=DIMENSION,Key=SERVICE",
+        "--region",
+        CE_REGION,
+      ]);
+
+      const projects = new Map();
+      let total = 0;
+      let tagged = 0;
+      for (const period of response.ResultsByTime ?? []) {
+        for (const group of period.Groups ?? []) {
+          const [taggedKey = "", service = "(unknown)"] = group.Keys ?? [];
+          // Tag keys arrive as "project$value"; an empty value means the line is
+          // untagged or predates cost-allocation-tag activation.
+          const raw = taggedKey.startsWith("project$") ? taggedKey.slice("project$".length) : "";
+          const project = raw || "(untagged)";
+          const amount = Number(
+            group.Metrics?.UnblendedCost?.Amount ??
+              group.Metrics?.BlendedCost?.Amount ??
+              0
+          );
+          if (amount < 0.005) continue;
+          total += amount;
+          if (raw) tagged += amount;
+          if (!projects.has(project)) projects.set(project, new Map());
+          const services = projects.get(project);
+          services.set(service, (services.get(service) ?? 0) + amount);
+        }
+      }
+
+      if (total < 0.005) return text(`No AWS charges over $0.01 between ${start} and ${end}.`);
+
+      if (tagged >= 0.005) {
+        const blocks = [...projects.entries()]
+          .map(([name, services]) => ({ name, total: [...services.values()].reduce((s, n) => s + n, 0), services }))
+          .sort((a, b) => b.total - a.total);
+
+        const lines = blocks.map(({ name, total: pt, services }) => {
+          const head =
+            `  ${money(pt).padStart(9)}  ${String(Math.round((pt / total) * 100)).padStart(3)}%  ${name}`;
+          const top = [...services.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+          const detail = top
+            .map(([svc, amt]) => `    ${money(amt).padStart(9)}      ${svc}`)
+            .join("\n");
+          const rest = [...services.values()].sort((a, b) => b - a).slice(3);
+          const more = rest.length
+            ? `\n    ${money(rest.reduce((s, n) => s + n, 0)).padStart(9)}      ${rest.length} more services`
+            : "";
+          return `${head}\n${detail}${more}`;
+        });
+
+        const untagged = projects.get("(untagged)");
+        const note = untagged
+          ? `\n\n'(untagged)' is spend before the cost-allocation tag was activated ` +
+            `(or on untagged resources); it shrinks going forward. Use list_aws_projects ` +
+            `for ownership details.`
+          : "";
+        return text(
+          `AWS spend by project, ${start} to ${end} (${span} days): ${money(total)}\n\n` +
+            `${lines.join("\n")}${note}`
+        );
+      }
+
+      // Tag is not activated: every line is untagged, so per-project numbers
+      // would be fiction. Fall back to region-by-service, which locates the
+      // spend well enough to attribute via REGION_PROJECT_HINT.
+      const regional = await aws([
+        ...base,
+        "--group-by",
+        "Type=DIMENSION,Key=REGION Type=DIMENSION,Key=SERVICE",
+        "--region",
+        CE_REGION,
+      ]);
+      const regions = new Map();
+      for (const period of regional.ResultsByTime ?? []) {
+        for (const group of period.Groups ?? []) {
+          const [region = "(unknown)", service = "(unknown)"] = group.Keys ?? [];
+          const amount = Number(group.Metrics?.UnblendedCost?.Amount ?? 0);
+          if (amount < 0.005 || region === "(unknown)") continue;
+          if (!regions.has(region)) regions.set(region, new Map());
+          const services = regions.get(region);
+          services.set(service, (services.get(service) ?? 0) + amount);
+        }
+      }
+      const blocks = [...regions.entries()]
+        .map(([name, services]) => ({ name, total: [...services.values()].reduce((s, n) => s + n, 0), services }))
+        .sort((a, b) => b.total - a.total);
+      const lines = blocks.map(({ name, total: rt, services }) => {
+        const hint = REGION_PROJECT_HINT[name] ? `  — ${REGION_PROJECT_HINT[name]}` : "";
+        const head =
+          `  ${money(rt).padStart(9)}  ${String(Math.round((rt / total) * 100)).padStart(3)}%  ${name}${hint}`;
+        const top = [...services.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+        const detail = top
+          .map(([svc, amt]) => `    ${money(amt).padStart(9)}      ${svc}`)
+          .join("\n");
+        return `${head}\n${detail}`;
+      });
+      return text(
+        `The 'project' cost-allocation tag is not activated, so Cost Explorer ` +
+          `reports ${money(total)} as '(untagged)' and per-project numbers are unavailable. ` +
+          `Activate it under Billing → Cost allocation tags → 'project' (tagged lines ` +
+          `appear for costs incurred after activation). Meanwhile, spend by region ` +
+          `${start} to ${end} (${span} days):\n\n${lines.join("\n")}\n\n` +
+          `Regions map to projects per the hints above; use get_ec2_inventory for ` +
+          `the live boxes behind the compute lines.`
+      );
+    } catch (err) {
+      return text(`Could not read AWS costs: ${err.message}`);
+    }
+  }
+);
+
+server.tool(
+  "get_service_usage_breakdown",
+  "Drill into one AWS service to see which usage types drive its cost — CPU " +
+    "burst credits vs EBS volumes on EC2, or data-transfer vs requests vs " +
+    "storage on S3. Use this when a service total looks wrong and you need the " +
+    "'what exactly' before the fix. Each call costs $0.01 in Cost Explorer charges.",
+  {
+    service: z
+      .enum(Object.keys(SERVICE_VALUES))
+      .describe("Which service to drill into"),
+    days: z.number().optional().describe("How many days back to look (default 30, max 365)"),
+  },
+  async ({ service, days }) => {
     const { start, end, days: span } = windowFor(days);
     try {
       const response = await aws([
@@ -456,68 +630,74 @@ server.tool(
         "MONTHLY",
         "--metrics",
         "UnblendedCost",
-        // Cost Explorer allows at most two group-by dimensions per call; the
-        // allocation tag plus service is the pair that answers project questions.
-        "Type=TAG,Key=project Type=DIMENSION,Key=SERVICE",
+        "--group-by",
+        "Type=DIMENSION,Key=USAGE_TYPE",
+        "--filter",
+        JSON.stringify({ Dimensions: { Key: "SERVICE", Values: [SERVICE_VALUES[service]] } }),
         "--region",
         CE_REGION,
       ]);
-
-      const projects = new Map();
-      let total = 0;
-      for (const period of response.ResultsByTime ?? []) {
-        for (const group of period.Groups ?? []) {
-          const [tagged = "", service = "(unknown)"] = group.Keys ?? [];
-          // Tag keys arrive as "project$nn"; an empty value means the line is
-          // untagged or predates cost-allocation-tag activation.
-          const raw = tagged.startsWith("project$") ? tagged.slice("project$".length) : "";
-          const project = raw || "(untagged)";
-          const amount = Number(
-            group.Metrics?.UnblendedCost?.Amount ??
-              group.Metrics?.BlendedCost?.Amount ??
-              0
-          );
-          if (amount < 0.005) continue;
-          total += amount;
-          if (!projects.has(project)) projects.set(project, new Map());
-          const services = projects.get(project);
-          services.set(service, (services.get(service) ?? 0) + amount);
-        }
+      const breakdown = renderBreakdown(totalsByGroup(response), { label: "usage type" });
+      if (!breakdown) {
+        return text(`No ${service} charges over $0.01 between ${start} and ${end}.`);
       }
-
-      if (total < 0.005) return text(`No AWS charges over $0.01 between ${start} and ${end}.`);
-
-      const blocks = [...projects.entries()]
-        .map(([name, services]) => ({ name, total: [...services.values()].reduce((s, n) => s + n, 0), services }))
-        .sort((a, b) => b.total - a.total);
-
-      const lines = blocks.map(({ name, total: pt, services }) => {
-        const head =
-          `  ${money(pt).padStart(9)}  ${String(Math.round((pt / total) * 100)).padStart(3)}%  ${name}`;
-        const top = [...services.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
-        const detail = top
-          .map(([svc, amt]) => `    ${money(amt).padStart(9)}      ${svc}`)
-          .join("\n");
-        const rest = [...services.values()].sort((a, b) => b - a).slice(3);
-        const more = rest.length
-          ? `\n    ${money(rest.reduce((s, n) => s + n, 0)).padStart(9)}      ${rest.length} more services`
-          : "";
-        return `${head}\n${detail}${more}`;
-      });
-
-      const untagged = projects.get("(untagged)");
-      const note = untagged
-        ? `\n\n'(untagged)' is spend before the cost-allocation tag was activated ` +
-          `(or on untagged resources); it shrinks going forward. Use list_aws_projects ` +
-          `for ownership details.`
-        : "";
       return text(
-        `AWS spend by project, ${start} to ${end} (${span} days): ${money(total)}\n\n` +
-          `${lines.join("\n")}${note}`
+        `${SERVICE_VALUES[service]} usage ${start} to ${end} (${span} days): ${money(breakdown.total)}\n\n` +
+          `By usage type:\n${breakdown.lines}`
       );
     } catch (err) {
-      return text(`Could not read AWS costs: ${err.message}`);
+      return text(`Could not read ${service} usage: ${err.message}`);
     }
+  }
+);
+
+server.tool(
+  "get_ec2_inventory",
+  "Live EC2 truth without cost tags: every instance and volume across the three " +
+    "regions in use, with type, state, IPs, sizes, and project tags. Use this to " +
+    "attribute compute spend (which box is what) and to check the PROJECTS docs " +
+    "in list_aws_projects are still accurate. Free — no Cost Explorer call.",
+  {},
+  async () => {
+    const regions = ["us-east-1", "us-east-2", "eu-west-2"];
+    const tagVal = (tags, key) => (tags ?? []).find((t) => t.Key === key)?.Value ?? "";
+    // The skeptic box's live project tag predates the rename and still carries
+    // the old shared value; fold by substring so its history stays attributed.
+    const projectOf = (tags) => {
+      const raw = tagVal(tags, "project");
+      if (!raw) return "(untagged)";
+      if (raw === "goal-trigger" || raw === "KalshiQuant") return raw;
+      if (raw.toLowerCase().includes("skeptic")) return "skeptic";
+      return raw;
+    };
+    const blocks = [];
+    for (const region of regions) {
+      let instances;
+      let volumes;
+      try {
+        [instances, volumes] = await Promise.all([
+          aws(["ec2", "describe-instances", "--region", region, "--query", "Reservations[].Instances[].[InstanceId,State.Name,InstanceType,Placement.AvailabilityZone,PublicIpAddress,Tags]", "--output", "json"]),
+          aws(["ec2", "describe-volumes", "--region", region, "--query", "Volumes[].[VolumeId,Size,VolumeType,State,Attachments[0].InstanceId,Tags]", "--output", "json"]),
+        ]);
+      } catch (err) {
+        blocks.push(`${region}: could not inventory (${err.message})`);
+        continue;
+      }
+      const lines = [`${region}:`];
+      for (const [id, state, type, az, ip, tags] of instances.flat()) {
+        lines.push(
+          `  ${id} ${type} ${state} in ${az} ip=${ip ?? "none"} project=${projectOf(tags)} name=${tagVal(tags, "Name") || "—"}`
+        );
+      }
+      for (const [id, size, vtype, state, attached, tags] of volumes.flat()) {
+        lines.push(
+          `  ${id} ${size}GB ${vtype} ${state} on ${attached ?? "unattached"} project=${projectOf(tags)}`
+        );
+      }
+      if (lines.length === 1) lines.push("  (no instances or volumes)");
+      blocks.push(lines.join("\n"));
+    }
+    return text(blocks.join("\n\n"));
   }
 );
 

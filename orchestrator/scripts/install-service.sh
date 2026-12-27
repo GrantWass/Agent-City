@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs the orchestrator as a launchd user agent, so scheduled routines run
+# Installs the laptop relay as a launchd user agent, so chats can run
 # whether or not a terminal is open. `npm run dev` dies with its terminal; this
 # does not, and launchd restarts it if it crashes.
 #
@@ -23,16 +23,17 @@ fi
 # shell out to — node via nvm, Codex/Claude/OpenCode, git, aws — has to be found now and pinned
 # into the plist. A PATH that works in your shell is not in scope here.
 NODE_BIN="$(dirname "$(command -v node)")"
-CODEX_BIN="$(dirname "$(command -v codex)")"
+CODEX_BIN="$(command -v codex 2>/dev/null || true)"
 CLAUDE_BIN="$(command -v claude 2>/dev/null || true)"
 OPENCODE_BIN="$(command -v opencode 2>/dev/null || true)"
-CLI_PATH="$CODEX_BIN"
+CLI_PATH=""
+if [[ -n "$CODEX_BIN" ]]; then CLI_PATH="$(dirname "$CODEX_BIN")"; fi
 if [[ -n "$CLAUDE_BIN" ]]; then CLI_PATH="$CLI_PATH:$(dirname "$CLAUDE_BIN")"; fi
 if [[ -n "$OPENCODE_BIN" ]]; then CLI_PATH="$CLI_PATH:$(dirname "$OPENCODE_BIN")"; fi
 PATH_VALUE="$NODE_BIN:$CLI_PATH:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 echo "Building..."
-npm run build --workspace orchestrator >/dev/null
+npm run build >/dev/null
 mkdir -p "$LOG_DIR" "$HOME/Library/LaunchAgents"
 
 cat > "$PLIST" <<PLIST_EOF
@@ -73,4 +74,4 @@ echo "  restart: launchctl kickstart -k gui/$(id -u)/$LABEL"
 echo "  remove:  bash orchestrator/scripts/install-service.sh --remove"
 echo
 echo "Note: rebuild and restart after changing orchestrator code —"
-echo "  npm run build --workspace orchestrator && launchctl kickstart -k gui/$(id -u)/$LABEL"
+echo "  npm run build && launchctl kickstart -k gui/$(id -u)/$LABEL"

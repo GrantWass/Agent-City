@@ -1,0 +1,105 @@
+import { afterEach, expect, it } from 'vitest';
+import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { createRelayApp } from '../src/relay/app.js';
+const cleanup: (() => Promise<unknown>)[] = [];
+afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn(); });
+it('discovers renders, streams byte ranges, downloads, and confines access to output folders', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'videos-test-'));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const socca = path.join(dir, 'socca');
+  await mkdir(path.join(socca, 'out'), { recursive: true });
+  await writeFile(path.join(socca, 'out/goal_001.mp4'), '0123456789');
+  await writeFile(path.join(socca, 'out/goal_001.txt'), 'Whose goal was better? 1 or 2 👇\n\n#lamineyamal #mbappe\n');
+  await writeFile(path.join(socca, 'private.mp4'), 'secret');
+  await mkdir(path.join(socca, 'data'));
+  await writeFile(path.join(socca, 'data/goals.json'), JSON.stringify({ selection: ['yamal', 'mbappe'], players: { yamal: { display: 'Lamine Yamal' }, mbappe: { display: 'Kylian Mbappé' } }, padding: ' '.repeat(300000) }));
+  await writeFile(path.join(socca, 'out/unfinished.mp4'), '');
+  await symlink(path.join(socca, 'private.mp4'), path.join(socca, 'out/escape.mp4'));
+  const app = await createRelayApp({ dataDir: path.join(dir, 'state'), soccaDir: socca, tiktokDir: path.join(dir, 'tiktok'), logger: false });
+  cleanup.push(() => app.close());
+  const list = (await app.inject('/api/videos')).json().videos;
+  expect(list.map((v: { name: string }) => v.name)).toEqual(['goal_001.mp4']);
+  const url = list[0].url;
+  const partial = await app.inject({ url, headers: { range: 'bytes=2-5' } });
+  expect(partial.statusCode).toBe(206);
+  expect(partial.body).toBe('2345');
+  expect(partial.headers['content-range']).toBe('bytes 2-5/10');
+  expect((await app.inject({ url, headers: { range: 'bytes=-3' } })).body).toBe('789');
+  expect((await app.inject({ url, headers: { range: 'bytes=100-' } })).statusCode).toBe(416);
+  expect((await app.inject({ url, headers: { range: 'bytes=-0' } })).statusCode).toBe(416);
+  const download = await app.inject(`${url}&download=1`);
+  expect(download.body).toBe('0123456789');
+  expect(download.headers['content-disposition']).toContain('attachment');
+  for (const file of ['../private.mp4', 'escape.mp4', '/etc/passwd', 'missing.mp4']) {
+    expect((await app.inject(`/api/videos/socca/file?file=${encodeURIComponent(file)}`)).statusCode).toBe(404);
+  }
+  expect((await app.inject('/api/videos/unknown/file?file=goal_001.mp4')).statusCode).toBe(404);
+  const other = path.join(dir, 'other');
+  await mkdir(path.join(other, 'out/nested'), { recursive: true });
+  await writeFile(path.join(other, 'out/nested/clip.webm'), 'another video');
+  await app.inject({ method: 'POST', url: '/api/projects', payload: { path: other } });
+  expect((await app.inject('/api/videos')).json().videos).toHaveLength(2);
+  await writeFile(path.join(socca, 'out/goal_002.mp4'), 'new render');
+  expect((await app.inject('/api/videos')).json().videos).toHaveLength(3);
+  const tiktok = path.join(dir, 'tiktok/out/week01');
+  await mkdir(tiktok, { recursive: true });
+  await writeFile(path.join(tiktok, 'slammer.mp4'), 'simulation');
+  await writeFile(path.join(tiktok, 'slammer.json'), JSON.stringify({ title: 'Every Hit Makes Another Ball', scene: 'slammer', variant: '35s_full' }));
+  const all = (await app.inject('/api/videos')).json().videos;
+  const simulation = all.find((v: { source: string }) => v.source === 'tiktok');
+  expect(simulation.title).toBe('Every Hit Makes Another Ball');
+  expect(simulation.detail).toContain('35s Full');
+  expect(simulation.purpose).toBe('Physics simulation');
+  const current = all.find((v: { name: string }) => v.name === 'goal_001.mp4');
+  expect(current.purpose).toBe('Football goal comparison');
+  expect(current.title).toBe('Lamine Yamal vs Kylian Mbappé · Goal #1');
+  expect(current.labelSource).toBe('Current Socca selection');
+  expect(current.caption).toBe('Whose goal was better? 1 or 2 👇\n\n#lamineyamal #mbappe');
+  expect(simulation.caption).toBe('');
+  expect((await app.inject({ method: 'DELETE', url, payload: { version: 'stale' } })).statusCode).toBe(409);
+  expect((await app.inject({ method: 'DELETE', url })).statusCode).toBe(400);
+  for (const file of ['../private.mp4', 'escape.mp4']) {
+    expect((await app.inject({ method: 'DELETE', url: `/api/videos/socca/file?file=${encodeURIComponent(file)}`, payload: { version: current.version } })).statusCode).toBe(404);
+  }
+  expect((await app.inject({ method: 'DELETE', url: simulation.url, payload: { version: simulation.version } })).statusCode).toBe(204);
+  expect((await app.inject(simulation.url)).statusCode).toBe(404);
+  expect(JSON.parse(await (await import('node:fs/promises')).readFile(path.join(tiktok, 'slammer.json'), 'utf8')).title).toBe('Every Hit Makes Another Ball');
+  expect((await app.inject({ method: 'DELETE', url, payload: { version: current.version } })).statusCode).toBe(204);
+  expect((await app.inject(url)).statusCode).toBe(404);
+});
+it('does not allow thumbnail or video requests outside video output folders', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'video-boundaries-'));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const app = await createRelayApp({ dataDir: dir, soccaDir: dir, tiktokDir: dir, logger: false });
+  cleanup.push(() => app.close());
+  expect((await app.inject('/api/videos/socca/thumbnail?file=../private.mp4')).statusCode).toBe(404);
+  expect((await app.inject('/api/videos/socca/file?file=../private.mp4')).statusCode).toBe(404);
+});
+it('pairs TikTok renders with reference clips and serves only listed references', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'video-references-'));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const tiktok = path.join(dir, 'tiktok');
+  await mkdir(path.join(tiktok, 'out/review'), { recursive: true });
+  await mkdir(path.join(tiktok, 'research/clips'), { recursive: true });
+  await writeFile(path.join(tiktok, 'out/review/rings_v3.mp4'), 'ours');
+  await writeFile(path.join(tiktok, 'out/review/power_v3.mp4'), 'ours too');
+  await writeFile(path.join(tiktok, 'research/clips/mc_1.mp4'), 'reference ring');
+  await writeFile(path.join(tiktok, 'research/clips/mc_4.mp4'), 'another ring');
+  await writeFile(path.join(tiktok, 'research/clips/notes.mp4'), 'not listed');
+  await writeFile(path.join(tiktok, 'secret.mp4'), 'secret');
+  await symlink(path.join(tiktok, 'secret.mp4'), path.join(tiktok, 'research/clips/mc_5.mp4'));
+  const app = await createRelayApp({ dataDir: path.join(dir, 'state'), soccaDir: path.join(dir, 'socca'), tiktokDir: tiktok, logger: false });
+  cleanup.push(() => app.close());
+  const videos = (await app.inject('/api/videos')).json().videos;
+  const rings = videos.find((v: { name: string }) => v.name === 'rings_v3.mp4');
+  expect(rings.references.map((r: { name: string }) => r.name)).toEqual(['mc_1.mp4', 'mc_4.mp4']);
+  expect(videos.find((v: { name: string }) => v.name === 'power_v3.mp4').references).toEqual([]);
+  const ref = await app.inject({ url: rings.references[0].url, headers: { range: 'bytes=0-8' } });
+  expect(ref.statusCode).toBe(206);
+  expect(ref.body).toBe('reference');
+  for (const file of ['notes.mp4', 'mc_5.mp4', '../../secret.mp4', 'missing.mp4']) {
+    expect((await app.inject(`/api/videos/tiktok/reference?file=${encodeURIComponent(file)}`)).statusCode).toBe(404);
+  }
+});
