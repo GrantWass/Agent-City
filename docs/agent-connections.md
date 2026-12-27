@@ -26,8 +26,4 @@ Validated with installed Codex 0.152.0, Claude Code 2.1.280, and OpenCode 2.0.32
 
 ## Model picker
 
-New chats use a single grouped model dropdown. Sol uses `gpt-6.1-sol`, Astra uses `gpt-6-astra`, and Claude uses its `opus`, `sonnet`, and `fable` aliases. Codex sends `effort: medium` on every turn; Claude starts with `--effort medium`. OpenCode Go selections are `opencode-go/deepseek-v4.1-flash#high` and `opencode-go/muse-spark-1.3-contributor#medium`. DeepSeek's installed catalog offers low/high/max, so high is the user-selected exception. These IDs were checked against installed catalogs; account quotas and provider access still apply.
-
-The header chat selector switches between existing chats, displaying running/approval indicators. Session status refreshes every five seconds while another chat is selected. A chat keeps its chosen model; choose New chat to select another model.
-
-Protocol references: [Codex turn effort](https://learn.chatgpt.com/docs/app-server), [OpenCode model variants](https://opencode.ai/docs/models).
+Choices name a model family. The relay picks the newest version the installed tool offers and hides families with none (`orchestrator/src/relay/models.ts`). Account quotas and provider access still apply.

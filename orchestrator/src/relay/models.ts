@@ -13,7 +13,7 @@ export type Catalogs = Record<Provider, () => Promise<CatalogModel[]>>;
 // Choices name a family, never a version. `match` captures the version, and the highest one wins.
 // Claude needs no pattern: Claude Code resolves these aliases to its latest model itself.
 interface Family { provider: Provider; id: string; label: string; effort?: string; match?: RegExp; variant?: string }
-export const families: Family[] = [
+const families: Family[] = [
   { provider: 'codex', id: 'astra', label: 'Astra', effort: 'medium', match: /^gpt-(\d+(?:\.\d+)*)-astra$/ },
   { provider: 'codex', id: 'sol', label: 'Sol', effort: 'medium', match: /^gpt-(\d+(?:\.\d+)*)-sol$/ },
   { provider: 'claude', id: 'opus', label: 'Opus', effort: 'medium' },

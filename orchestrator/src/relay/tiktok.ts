@@ -12,7 +12,7 @@ import { physicsRepo, soccaRepo } from './apps.js';
 // user sets on the phone live in the relay's own data folder; the loop learns
 // about real posts from its own `measure` step.
 
-export type QueueItem = {
+type QueueItem = {
   id: string; slot: string; account: string; format: string; status: string; held: boolean;
   caption: string; pinnedComment: string; song: string; watchFirst: string; qa: string;
   bytes: number; version: string; url: string; done: boolean;

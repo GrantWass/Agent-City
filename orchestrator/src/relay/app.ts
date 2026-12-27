@@ -21,7 +21,7 @@ import type { Adapter, AdapterContext, AgentEvent, Note, Project, Provider, Sess
 const factories = { codex: createCodex, claude: createClaude, opencode: createOpenCode };
 type Entry = { session: Session; events: AgentEvent[]; adapter: Adapter; listeners: Set<(event: AgentEvent) => void>; pending: Set<string>; streams: Set<ServerResponse>; active?: Promise<void>; queue: string[]; steering: Promise<void> };
 const providerSchema = z.enum(['codex', 'claude', 'opencode']);
-export async function executableAvailable(command: string) {
+async function executableAvailable(command: string) {
   for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
     try { await access(path.join(dir, command), constants.X_OK); return true; } catch { /* next directory */ }
   }

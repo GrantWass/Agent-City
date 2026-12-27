@@ -99,7 +99,7 @@ async function directory(value: string) {
 }
 
 /** Find the i80things checkout without requiring the user to configure it. */
-export async function findI80Dir(explicit?: string, projectPaths: string[] = []) {
+async function findI80Dir(explicit?: string, projectPaths: string[] = []) {
   const look = async (candidate: string) => {
     const absolute = candidate.startsWith('~/') ? path.join(os.homedir(), candidate.slice(2)) : path.resolve(candidate);
     return await directory(path.join(absolute, 'content', 'posts')) ? absolute : null;
@@ -312,7 +312,7 @@ async function loadUploads(repo: string, limit: number): Promise<{ site: string;
   return { site, instagramUrl, uploads: uploads.slice(0, limit) };
 }
 
-export type SocialHealth = {
+type SocialHealth = {
   lastRun: string; ok: boolean; failingSince: string | null; failedRuns: number;
   errors: { platform: string; message: string }[]; hint: string;
 };

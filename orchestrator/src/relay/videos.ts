@@ -22,7 +22,7 @@ const REFERENCES: Record<string, string> = {
   'bm_0.mp4': '@bouncemarbles · beat course', 'bm_1.mp4': '@bouncemarbles · beat course', 'bm_2.mp4': '@bouncemarbles · beat course',
   'neon.bounce_top1.mp4': '@neon.bounce · top post', 'neon.bounce_top2.mp4': '@neon.bounce · 2nd post', 'neon.bounce_top3.mp4': '@neon.bounce · 3rd post',
 };
-export function referencesFor(relative: string) {
+function referencesFor(relative: string) {
   const name = relative.toLowerCase();
   if (/ring/.test(name)) return ['mc_1.mp4', 'mc_4.mp4', 'mc_5.mp4'];
   if (/power/.test(name)) return ['mc_2.mp4', 'mc_0.mp4'];
