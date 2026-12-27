@@ -1,10 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { readFile, readdir, realpath, rename, stat, writeFile } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { parseCsv } from './socca.js';
 import { streamFile } from './videos.js';
+import { physicsRepo, soccaRepo } from './apps.js';
 
 // Read-only view of the tiktok repo's weekly loop: this week's INBOX.md (the
 // loop's own posting schedule), each clip's sidecar, and the weekly report.
@@ -84,8 +84,8 @@ async function readJson(file: string, maxBytes = 512_000): Promise<Record<string
 }
 
 export function registerTikTok(app: FastifyInstance, options: { tiktokDir?: string; soccaDir?: string; dataDir: string; now?: () => Date }) {
-  const repo = () => options.tiktokDir ?? process.env.TIKTOK_DIR ?? path.join(os.homedir(), 'Documents/GitHub/tiktok');
-  const soccaDir = () => options.soccaDir ?? process.env.SOCCA_DIR ?? path.join(os.homedir(), 'Documents/GitHub/socca');
+  const repo = () => physicsRepo(options.tiktokDir);
+  const soccaDir = () => soccaRepo(options.soccaDir);
   const doneFile = path.join(options.dataDir, 'tiktok-posted.json');
   let doneWrites: Promise<unknown> = Promise.resolve();
   async function doneIds(): Promise<Record<string, string>> {

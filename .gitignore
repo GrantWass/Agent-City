@@ -13,3 +13,4 @@ orchestrator/sandbox/
 
 # Playwright MCP drops page snapshots next to the agent workspace
 .playwright-mcp/
+*.tsbuildinfo

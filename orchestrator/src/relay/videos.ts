@@ -3,11 +3,11 @@ import type { Stats } from 'node:fs';
 import { readdir, realpath, stat, unlink } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { z } from 'zod';
 import { videoThumbnail } from './video-assets.js';
 import { videoLabels } from './video-labels.js';
 import type { Project } from './types.js';
+import { physicsRepo, soccaRepo } from './apps.js';
 
 const mime: Record<string, string> = { '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.m4v': 'video/mp4' };
 const missing = () => Object.assign(new Error('Video not found.'), { statusCode: 404 });
@@ -32,8 +32,8 @@ export function referencesFor(relative: string) {
 }
 export function registerVideos(app: FastifyInstance, options: { projects: () => Project[]; soccaDir?: string; tiktokDir?: string }) {
   function sources() {
-    const socca = options.soccaDir ?? process.env.SOCCA_DIR ?? path.join(os.homedir(), 'Documents/GitHub/socca');
-    const tiktok = options.tiktokDir ?? process.env.TIKTOK_DIR ?? path.join(os.homedir(), 'Documents/GitHub/tiktok');
+    const socca = soccaRepo(options.soccaDir);
+    const tiktok = physicsRepo(options.tiktokDir);
     return [{ id: 'socca', name: 'Socca', path: socca }, { id: 'tiktok', name: 'TikTok', path: tiktok }, ...options.projects().filter(p => ![socca, tiktok].some(root => path.resolve(p.path) === path.resolve(root)))];
   }
   async function resolve(source: string, relative: string) {

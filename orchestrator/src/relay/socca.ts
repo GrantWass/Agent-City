@@ -4,8 +4,8 @@ import { access, readFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import os from 'node:os';
 import { z } from 'zod';
+import { physicsRepo, soccaRepo } from './apps.js';
 
 // The phone's Socca panel drives socca's own local server (`socca ui`, bound to
 // 127.0.0.1) through the relay: search, download, trim and render all stay on
@@ -52,8 +52,8 @@ export async function postedGoal(tiktokDir: string) {
 }
 
 export function registerSocca(app: FastifyInstance, options: { soccaDir?: string; soccaUrl?: string; spawn?: boolean; tiktokDir?: string }) {
-  const tiktokDir = options.tiktokDir ?? process.env.TIKTOK_DIR ?? path.join(os.homedir(), 'Documents/GitHub/tiktok');
-  const dir = options.soccaDir ?? process.env.SOCCA_DIR ?? path.join(os.homedir(), 'Documents/GitHub/socca');
+  const tiktokDir = physicsRepo(options.tiktokDir);
+  const dir = soccaRepo(options.soccaDir);
   const base = new URL(options.soccaUrl ?? process.env.SOCCA_URL ?? 'http://127.0.0.1:8722');
   let starting: Promise<void> | undefined;
 

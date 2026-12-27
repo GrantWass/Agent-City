@@ -28,12 +28,12 @@ See [phone and remote access setup](docs/remote-access.md). Recommended: run Tai
 - Chats resume the provider's native session during the relay process lifetime.
 - Notes are saved on the laptop in `~/.agent-city/notes.json`, survive relay restarts, and can be sent to a new chat with **Ask this**.
 - **Socca** (phone): pick each player's clip from search results (each labelled with what looks off), trim with start/end buttons on a 540p preview the laptop makes, render the stacked comparison on the laptop, then Save to Photos. Open directly with `/?panel=socca`. Hand-set trims are marked manual so `socca propose` and the tiktok weekly loop leave them alone.
-- **I-80 Things** reads a local `i80things` checkout (a sibling folder, a registered project, or `I80THINGS_DIR`) and lists recent published stories with their article link, Instagram post or profile link, and Facebook group suggestions from `data/groups.json`. It is read-only.
+- **I-80 Things** reads a local `i80things` checkout (`studio/apps/i80things`, a registered project, or `I80THINGS_DIR`) and lists recent published stories with their article link, Instagram post or profile link, and Facebook group suggestions from `data/groups.json`. It is read-only.
 - Replies and tool activity stream to the UI. Native permissions are forwarded to the phone; no blanket permission bypass is enabled.
 - Chat history is held in memory and survives browser disconnects, **not relay restarts**. Native tools may maintain their own session files according to their settings. Delete a chat from the sidebar to stop any running agent and discard its history; project files are untouched.
 - There is no autonomous roster, reflection, memory database, inter-agent messaging, or task queue. Scheduled jobs are allowed; per-project loops run from launchd/cron (see each project's own docs).
 - Existing MCP servers and API integration scripts remain in `orchestrator/mcp-servers` and `orchestrator/integrations`; they are not automatically wired into the new relay. Native CLI project/user configuration remains in effect.
-- The cron parser is retained; the relay itself does not start scheduled jobs, but projects may schedule their own (e.g. the `tiktok` weekly loop via launchd).
+- The cron parser is retained; the relay itself does not start scheduled jobs, but projects may schedule their own (e.g. the `physics` weekly loop via launchd).
 
 A few old source files and one old test containing pre-existing local edits are retained but excluded from the relay build/test suite. The old database is untouched and unused.
 

@@ -4,6 +4,7 @@ import path from 'node:path';
 import YAML from 'yaml';
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
+import { i80Repo } from './apps.js';
 
 type RawGroup = {
   id?: string;
@@ -115,8 +116,7 @@ export async function findI80Dir(explicit?: string, projectPaths: string[] = [])
   }
   const candidates = [
     ...projectPaths.filter(item => path.basename(item).toLowerCase() === 'i80things'),
-    path.resolve(process.cwd(), '..', 'i80things'),
-    path.join(os.homedir(), 'Documents', 'GitHub', 'i80things'),
+    i80Repo,
   ];
   for (const candidate of candidates) {
     const found = await look(candidate);
